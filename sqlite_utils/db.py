@@ -1892,7 +1892,16 @@ class Table(Queryable):
           dropped
         """
         assert self.exists(), "Cannot transform a table that doesn't exist yet"
-        sqls = self.transform_sql(
+        from .transform import transform as transform_fn
+
+        transform_fn(
+            self.db,
+            self.name,
+            self.columns,
+            self.columns_dict,
+            self.foreign_keys,
+            self.indexes,
+            self.strict,
             types=types,
             rename=rename,
             drop=drop,
@@ -1905,21 +1914,6 @@ class Table(Queryable):
             column_order=column_order,
             keep_table=keep_table,
         )
-        pragma_foreign_keys_was_on = self.db.execute("PRAGMA foreign_keys").fetchone()[
-            0
-        ]
-        try:
-            if pragma_foreign_keys_was_on:
-                self.db.execute("PRAGMA foreign_keys=0;")
-            with self.db.conn:
-                for sql in sqls:
-                    self.db.execute(sql)
-                # Run the foreign_key_check before we commit
-                if pragma_foreign_keys_was_on:
-                    self.db.execute("PRAGMA foreign_key_check;")
-        finally:
-            if pragma_foreign_keys_was_on:
-                self.db.execute("PRAGMA foreign_keys=1;")
         return self
 
     def transform_sql(
@@ -1956,181 +1950,29 @@ class Table(Queryable):
         :param keep_table: If specified, the existing table will be renamed to this and will not be
           dropped
         """
-        types = types or {}
-        rename = rename or {}
-        drop = drop or set()
+        from .transform import transform_sql as transform_sql_fn
 
-        create_table_foreign_keys: List[ForeignKeyIndicator] = []
-
-        if foreign_keys is not None:
-            if add_foreign_keys is not None:
-                raise ValueError(
-                    "Cannot specify both foreign_keys and add_foreign_keys"
-                )
-            if drop_foreign_keys is not None:
-                raise ValueError(
-                    "Cannot specify both foreign_keys and drop_foreign_keys"
-                )
-            create_table_foreign_keys.extend(foreign_keys)
-        else:
-            # Construct foreign_keys from current, plus add_foreign_keys, minus drop_foreign_keys
-            create_table_foreign_keys = []
-            for table, column, other_table, other_column in self.foreign_keys:
-                # Copy over old foreign keys, unless we are dropping them
-                if (drop_foreign_keys is None) or (column not in drop_foreign_keys):
-                    create_table_foreign_keys.append(
-                        ForeignKey(
-                            table,
-                            rename.get(column) or column,
-                            other_table,
-                            other_column,
-                        )
-                    )
-            # Add new foreign keys
-            if add_foreign_keys is not None:
-                for fk in self.db.resolve_foreign_keys(self.name, add_foreign_keys):
-                    create_table_foreign_keys.append(
-                        ForeignKey(
-                            self.name,
-                            rename.get(fk.column) or fk.column,
-                            fk.other_table,
-                            fk.other_column,
-                        )
-                    )
-
-        new_table_name = "{}_new_{}".format(
-            self.name, tmp_suffix or os.urandom(6).hex()
+        return transform_sql_fn(
+            self.db,
+            self.name,
+            self.columns,
+            self.columns_dict,
+            self.foreign_keys,
+            self.indexes,
+            self.strict,
+            types=types,
+            rename=rename,
+            drop=drop,
+            pk=pk,
+            not_null=not_null,
+            defaults=defaults,
+            drop_foreign_keys=drop_foreign_keys,
+            add_foreign_keys=add_foreign_keys,
+            foreign_keys_param=foreign_keys,
+            column_order=column_order,
+            tmp_suffix=tmp_suffix,
+            keep_table=keep_table,
         )
-        current_column_pairs = list(self.columns_dict.items())
-        new_column_pairs = []
-        copy_from_to = {column: column for column, _ in current_column_pairs}
-        for name, type_ in current_column_pairs:
-            type_ = types.get(name) or type_
-            if name in drop:
-                del [copy_from_to[name]]
-                continue
-            new_name = rename.get(name) or name
-            new_column_pairs.append((new_name, type_))
-            copy_from_to[name] = new_name
-
-        if pk is DEFAULT:
-            pks_renamed = tuple(
-                rename.get(p.name) or p.name for p in self.columns if p.is_pk
-            )
-            if len(pks_renamed) == 1:
-                pk = pks_renamed[0]
-            else:
-                pk = pks_renamed
-
-        # not_null may be a set or dict, need to convert to a set
-        create_table_not_null = {
-            rename.get(c.name) or c.name
-            for c in self.columns
-            if c.notnull
-            if c.name not in drop
-        }
-        if isinstance(not_null, dict):
-            # Remove any columns with a value of False
-            for key, value in not_null.items():
-                # Column may have been renamed
-                key = rename.get(key) or key
-                if value is False and key in create_table_not_null:
-                    create_table_not_null.remove(key)
-                else:
-                    create_table_not_null.add(key)
-        elif isinstance(not_null, set):
-            create_table_not_null.update((rename.get(k) or k) for k in not_null)
-        elif not not_null:
-            pass
-        else:
-            assert False, "not_null must be a dict or a set or None, it was {}".format(
-                repr(not_null)
-            )
-        # defaults=
-        create_table_defaults = {
-            (rename.get(c.name) or c.name): c.default_value
-            for c in self.columns
-            if c.default_value is not None and c.name not in drop
-        }
-        if defaults is not None:
-            create_table_defaults.update(
-                {rename.get(c) or c: v for c, v in defaults.items()}
-            )
-
-        if column_order is not None:
-            column_order = [rename.get(col) or col for col in column_order]
-
-        sqls = []
-        sqls.append(
-            self.db.create_table_sql(
-                new_table_name,
-                dict(new_column_pairs),
-                pk=pk,
-                not_null=create_table_not_null,
-                defaults=create_table_defaults,
-                foreign_keys=create_table_foreign_keys,
-                column_order=column_order,
-                strict=self.strict,
-            ).strip()
-        )
-
-        # Copy across data, respecting any renamed columns
-        new_cols = []
-        old_cols = []
-        for from_, to_ in copy_from_to.items():
-            old_cols.append(from_)
-            new_cols.append(to_)
-        # Ensure rowid is copied too
-        if "rowid" not in new_cols:
-            new_cols.insert(0, "rowid")
-            old_cols.insert(0, "rowid")
-        copy_sql = "INSERT INTO {} ({new_cols})\n   SELECT {old_cols} FROM {};".format(
-            quote_identifier(new_table_name),
-            quote_identifier(self.name),
-            old_cols=", ".join(quote_identifier(col) for col in old_cols),
-            new_cols=", ".join(quote_identifier(col) for col in new_cols),
-        )
-        sqls.append(copy_sql)
-        # Drop (or keep) the old table
-        if keep_table:
-            sqls.append(
-                "ALTER TABLE {} RENAME TO {};".format(
-                    quote_identifier(self.name), quote_identifier(keep_table)
-                )
-            )
-        else:
-            sqls.append("DROP TABLE {};".format(quote_identifier(self.name)))
-        # Rename the new one
-        sqls.append(
-            "ALTER TABLE {} RENAME TO {};".format(
-                quote_identifier(new_table_name), quote_identifier(self.name)
-            )
-        )
-        # Re-add existing indexes
-        for index in self.indexes:
-            if index.origin != "pk":
-                index_sql = self.db.execute(
-                    """SELECT sql FROM sqlite_master WHERE type = 'index' AND name = :index_name;""",
-                    {"index_name": index.name},
-                ).fetchall()[0][0]
-                if index_sql is None:
-                    raise TransformError(
-                        f"Index '{index.name}' on table '{self.name}' does not have a "
-                        "CREATE INDEX statement. You must manually drop this index prior to running this "
-                        "transformation and manually recreate the new index after running this transformation."
-                    )
-                if keep_table:
-                    sqls.append(f"DROP INDEX IF EXISTS {quote_identifier(index.name)};")
-                for col in index.columns:
-                    if col in rename.keys() or col in drop:
-                        raise TransformError(
-                            f"Index '{index.name}' column '{col}' is not in updated table '{self.name}'. "
-                            f"You must manually drop this index prior to running this transformation "
-                            f"and manually recreate the new index after running this transformation. "
-                            f"The original index sql statement is: `{index_sql}`. No changes have been applied to this table."
-                        )
-                sqls.append(index_sql)
-        return sqls
 
     def extract(
         self,
@@ -2555,75 +2397,11 @@ class Table(Queryable):
         :param tokenize: Custom SQLite tokenizer to use, for example ``"porter"`` to enable Porter stemming.
         :param replace: Should any existing FTS index for this table be replaced by the new one?
         """
-        create_fts_sql = (
-            textwrap.dedent("""
-            CREATE VIRTUAL TABLE {table_fts} USING {fts_version} (
-                {columns},{tokenize}
-                content={table}
-            )
-        """)
-            .strip()
-            .format(
-                table=quote_identifier(self.name),
-                table_fts=quote_identifier(self.name + "_fts"),
-                columns=", ".join(quote_identifier(c) for c in columns),
-                fts_version=fts_version,
-                tokenize="\n    tokenize='{}',".format(tokenize) if tokenize else "",
-            )
+        from .fts import enable_fts
+
+        enable_fts(
+            self.db, self.name, columns, fts_version, create_triggers, tokenize, replace
         )
-        should_recreate = False
-        if replace and self.db["{}_fts".format(self.name)].exists():
-            # Does the table need to be recreated?
-            fts_schema = self.db["{}_fts".format(self.name)].schema
-            if fts_schema != create_fts_sql:
-                should_recreate = True
-            expected_triggers = {self.name + suffix for suffix in ("_ai", "_ad", "_au")}
-            existing_triggers = {t.name for t in self.triggers}
-            has_triggers = existing_triggers.issuperset(expected_triggers)
-            if has_triggers != create_triggers:
-                should_recreate = True
-            if not should_recreate:
-                # Table with correct configuration already exists
-                return self
-
-        if should_recreate:
-            self.disable_fts()
-
-        self.db.executescript(create_fts_sql)
-        self.populate_fts(columns)
-
-        if create_triggers:
-            old_cols = ", ".join("old.{}".format(quote_identifier(c)) for c in columns)
-            new_cols = ", ".join("new.{}".format(quote_identifier(c)) for c in columns)
-            columns_quoted = ", ".join(quote_identifier(c) for c in columns)
-            table = quote_identifier(self.name)
-            table_fts = quote_identifier(self.name + "_fts")
-            triggers = (
-                textwrap.dedent("""
-                CREATE TRIGGER {table_ai} AFTER INSERT ON {table} BEGIN
-                  INSERT INTO {table_fts} (rowid, {columns}) VALUES (new.rowid, {new_cols});
-                END;
-                CREATE TRIGGER {table_ad} AFTER DELETE ON {table} BEGIN
-                  INSERT INTO {table_fts} ({table_fts}, rowid, {columns}) VALUES('delete', old.rowid, {old_cols});
-                END;
-                CREATE TRIGGER {table_au} AFTER UPDATE ON {table} BEGIN
-                  INSERT INTO {table_fts} ({table_fts}, rowid, {columns}) VALUES('delete', old.rowid, {old_cols});
-                  INSERT INTO {table_fts} (rowid, {columns}) VALUES (new.rowid, {new_cols});
-                END;
-            """)
-                .strip()
-                .format(
-                    table=table,
-                    table_fts=table_fts,
-                    table_ai=quote_identifier(self.name + "_ai"),
-                    table_ad=quote_identifier(self.name + "_ad"),
-                    table_au=quote_identifier(self.name + "_au"),
-                    columns=columns_quoted,
-                    old_cols=old_cols,
-                    new_cols=new_cols,
-                )
-            )
-            self.db.executescript(triggers)
         return self
 
     def populate_fts(self, columns: Iterable[str]) -> "Table":
@@ -2633,88 +2411,36 @@ class Table(Queryable):
 
         :param columns: Columns to populate the data for
         """
-        columns_quoted = ", ".join(quote_identifier(c) for c in columns)
-        sql = (
-            textwrap.dedent("""
-            INSERT INTO {table_fts} (rowid, {columns})
-                SELECT rowid, {columns} FROM {table};
-        """)
-            .strip()
-            .format(
-                table=quote_identifier(self.name),
-                table_fts=quote_identifier(self.name + "_fts"),
-                columns=columns_quoted,
-            )
-        )
-        self.db.executescript(sql)
+        from .fts import populate_fts
+
+        populate_fts(self.db, self.name, columns)
         return self
 
     def disable_fts(self) -> "Table":
         "Remove any full-text search index and related triggers configured for this table."
-        fts_table = self.detect_fts()
-        if fts_table:
-            self.db[fts_table].drop()
-        # Now delete the triggers that related to that table
-        sql = textwrap.dedent("""
-            SELECT name FROM sqlite_master
-                WHERE type = 'trigger'
-                AND (sql LIKE '% INSERT INTO [{}]%' OR sql LIKE '% INSERT INTO "{}"%')
-        """).strip().format(fts_table, fts_table)
-        trigger_names = []
-        for row in self.db.execute(sql).fetchall():
-            trigger_names.append(row[0])
-        with self.db.conn:
-            for trigger_name in trigger_names:
-                self.db.execute(
-                    "DROP TRIGGER IF EXISTS {}".format(quote_identifier(trigger_name))
-                )
+        from .fts import disable_fts
+
+        disable_fts(self.db, self.name)
         return self
 
     def rebuild_fts(self) -> "Table":
         "Run the ``rebuild`` operation against the associated full-text search index table."
-        fts_table = self.detect_fts()
-        if fts_table is None:
-            # Assume this is itself an FTS table
-            fts_table = self.name
-        self.db.execute(
-            "INSERT INTO {table}({table}) VALUES('rebuild');".format(
-                table=quote_identifier(fts_table)
-            )
-        )
+        from .fts import rebuild_fts
+
+        rebuild_fts(self.db, self.name)
         return self
 
     def detect_fts(self) -> Optional[str]:
         "Detect if table has a corresponding FTS virtual table and return it"
-        sql = textwrap.dedent("""
-            SELECT name FROM sqlite_master
-                WHERE rootpage = 0
-                AND (
-                    sql LIKE :like
-                    OR sql LIKE :like2
-                    OR (
-                        tbl_name = :table
-                        AND sql LIKE '%VIRTUAL TABLE%USING FTS%'
-                    )
-                )
-        """).strip()
-        args = {
-            "like": '%VIRTUAL TABLE%USING FTS%content="{}"%'.format(self.name),
-            "like2": '%VIRTUAL TABLE%USING FTS%content="{}"%'.format(self.name),
-            "table": self.name,
-        }
-        rows = self.db.execute(sql, args).fetchall()
-        if len(rows) == 0:
-            return None
-        else:
-            return rows[0][0]
+        from .fts import detect_fts
+
+        return detect_fts(self.db, self.name)
 
     def optimize(self) -> "Table":
         "Run the ``optimize`` operation against the associated full-text search index table."
-        fts_table = self.detect_fts()
-        if fts_table is not None:
-            self.db.execute("""
-                INSERT INTO {table} ({table}) VALUES ("optimize");
-            """.strip().format(table=quote_identifier(fts_table)))
+        from .fts import optimize_fts
+
+        optimize_fts(self.db, self.name)
         return self
 
     def search_sql(
@@ -2736,64 +2462,18 @@ class Table(Queryable):
         :param where: Extra SQL fragment for the WHERE clause
         :param include_rank: Select the search rank column in the final query
         """
-        # Pick names for table and rank column that don't clash
-        original = "original_" if self.name == "original" else "original"
-        original_quoted = quote_identifier(original)
-        columns_sql = "*"
-        columns_with_prefix_sql = "{}.*".format(original_quoted)
-        if columns:
-            columns_sql = ",\n        ".join(quote_identifier(c) for c in columns)
-            columns_with_prefix_sql = ",\n    ".join(
-                "{}.{}".format(original_quoted, quote_identifier(c)) for c in columns
-            )
-        fts_table = self.detect_fts()
-        assert fts_table, "Full-text search is not configured for table '{}'".format(
-            self.name
+        from .fts import search_sql
+
+        return search_sql(
+            db=self.db,
+            table_name=self.name,
+            columns=columns,
+            order_by=order_by,
+            limit=limit,
+            offset=offset,
+            where=where,
+            include_rank=include_rank,
         )
-        fts_table_quoted = quote_identifier(fts_table)
-        virtual_table_using = self.db.table(fts_table).virtual_table_using
-        sql = textwrap.dedent("""
-        with {original} as (
-            select
-                rowid,
-                {columns}
-            from {dbtable}{where_clause}
-        )
-        select
-            {columns_with_prefix}
-        from
-            {original}
-            join {fts_table} on {original}.rowid = {fts_table}.rowid
-        where
-            {fts_table} match :query
-        order by
-            {order_by}
-        {limit_offset}
-        """).strip()
-        if virtual_table_using == "FTS5":
-            rank_implementation = "{}.rank".format(fts_table_quoted)
-        else:
-            self.db.register_fts4_bm25()
-            rank_implementation = "rank_bm25(matchinfo({}, 'pcnalx'))".format(
-                fts_table_quoted
-            )
-        if include_rank:
-            columns_with_prefix_sql += ",\n    " + rank_implementation + " rank"
-        limit_offset = ""
-        if limit is not None:
-            limit_offset += " limit {}".format(limit)
-        if offset is not None:
-            limit_offset += " offset {}".format(offset)
-        return sql.format(
-            dbtable=quote_identifier(self.name),
-            where_clause="\n    where {}".format(where) if where else "",
-            original=original_quoted,
-            columns=columns_sql,
-            columns_with_prefix=columns_with_prefix_sql,
-            fts_table=fts_table_quoted,
-            order_by=order_by or rank_implementation,
-            limit_offset=limit_offset.strip(),
-        ).strip()
 
     def search(
         self,
@@ -2823,28 +2503,21 @@ class Table(Queryable):
 
         See :ref:`python_api_fts_search`.
         """
-        args = {"query": self.db.quote_fts(q) if quote else q}
-        if where_args and "query" in where_args:
-            raise ValueError(
-                "'query' is a reserved key and cannot be passed to where_args for .search()"
-            )
-        if where_args:
-            args.update(where_args)
+        from .fts import search
 
-        cursor = self.db.execute(
-            self.search_sql(
-                order_by=order_by,
-                columns=columns,
-                limit=limit,
-                offset=offset,
-                where=where,
-                include_rank=include_rank,
-            ),
-            args,
+        return search(
+            db=self.db,
+            table_name=self.name,
+            q=q,
+            order_by=order_by,
+            columns=columns,
+            limit=limit,
+            offset=offset,
+            where=where,
+            where_args=where_args,
+            include_rank=include_rank,
+            quote=quote,
         )
-        columns = [c[0] for c in cursor.description]
-        for row in cursor:
-            yield dict(zip(columns, row))
 
     def value_or_default(self, key: str, value: Any) -> Any:
         return self._defaults[key] if value is DEFAULT else value
@@ -3100,163 +2773,25 @@ class Table(Queryable):
         return a list of ``(sql, parameters)`` 2-tuples which, when executed in
         order, perform the desired INSERT / UPSERT / REPLACE operation.
         """
-        if hash_id_columns and hash_id is None:
-            hash_id = "id"
+        from .inserter import build_insert_queries_and_params as _build
 
-        extracts = resolve_extracts(extracts)
-
-        # Build a row-list ready for executemany-style flattening
-        values = []
-
-        if list_mode:
-            # In list mode, records are already lists of values
-            num_columns = len(all_columns)
-            has_extracts = bool(extracts)
-            for record in chunk:
-                # Pad short records with None, truncate long ones
-                record_len = len(record)
-                if record_len < num_columns:
-                    record_values = [jsonify_if_needed(v) for v in record] + [None] * (
-                        num_columns - record_len
-                    )
-                else:
-                    record_values = [jsonify_if_needed(v) for v in record[:num_columns]]
-                # Only process extracts if there are any
-                if has_extracts:
-                    for i, key in enumerate(all_columns):
-                        if key in extracts:
-                            record_values[i] = self.db.table(extracts[key]).lookup(
-                                {"value": record_values[i]}
-                            )
-                values.append(record_values)
-        else:
-            # Dict mode: original logic
-            for record in chunk:
-                record_values = []
-                for key in all_columns:
-                    value = jsonify_if_needed(
-                        record.get(
-                            key,
-                            (
-                                None
-                                if key != hash_id
-                                else hash_record(record, hash_id_columns)
-                            ),
-                        )
-                    )
-                    if key in extracts:
-                        extract_table = extracts[key]
-                        value = self.db.table(extract_table).lookup({"value": value})
-                    record_values.append(value)
-                values.append(record_values)
-
-        columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
-        placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
-        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
-        flat_params = list(itertools.chain.from_iterable(values))
-
-        # replace=True mean INSERT OR REPLACE INTO
-        if replace:
-            sql = (
-                f"INSERT OR REPLACE INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # If not an upsert it's an INSERT, maybe with OR IGNORE
-        if not upsert:
-            or_ignore = ""
-            if ignore:
-                or_ignore = " OR IGNORE"
-            sql = (
-                f"INSERT{or_ignore} INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # Everything from here on is for upsert=True
-        pk_cols = [pk] if isinstance(pk, str) else list(pk)
-        non_pk_cols = [c for c in all_columns if c not in pk_cols]
-        conflict_sql = ", ".join(quote_identifier(c) for c in pk_cols)
-
-        if self.db.supports_on_conflict and not self.db.use_old_upsert:
-            if non_pk_cols:
-                # DO UPDATE
-                assignments = []
-                for c in non_pk_cols:
-                    c_quoted = quote_identifier(c)
-                    if c in conversions:
-                        assignments.append(
-                            f"{c_quoted} = {conversions[c].replace('?', f'excluded.{c_quoted}')}"
-                        )
-                    else:
-                        assignments.append(f"{c_quoted} = excluded.{c_quoted}")
-                do_clause = "DO UPDATE SET " + ", ".join(assignments)
-            else:
-                # All columns are in the PK – nothing to update.
-                do_clause = "DO NOTHING"
-
-            sql = (
-                f"INSERT INTO {quote_identifier(self.name)} ({columns_sql}) "
-                f"VALUES {row_placeholders_sql} "
-                f"ON CONFLICT({conflict_sql}) {do_clause}"
-            )
-            return [(sql, flat_params)]
-
-        # At this point we need compatibility UPSERT for SQLite < 3.24.0
-        # (INSERT OR IGNORE + second UPDATE stage)
-        queries_and_params = []
-        if isinstance(pk, str):
-            pks = [pk]
-        else:
-            pks = pk
-        self.last_pk = None
-        for record_values in values:
-            record = dict(zip(all_columns, record_values))
-            placeholders = list(pks)
-            # Need to populate not-null columns too, or INSERT OR IGNORE ignores
-            # them since it ignores the resulting integrity errors
-            if not_null:
-                placeholders.extend(not_null)
-            sql = (
-                "INSERT OR IGNORE INTO {table}({cols}) VALUES({placeholders});".format(
-                    table=quote_identifier(self.name),
-                    cols=", ".join([quote_identifier(p) for p in placeholders]),
-                    placeholders=", ".join(["?" for p in placeholders]),
-                )
-            )
-            queries_and_params.append(
-                (sql, [record[col] for col in pks] + ["" for _ in (not_null or [])])
-            )
-            # UPDATE "book" SET "name" = 'Programming' WHERE "id" = 1001;
-            set_cols = [col for col in all_columns if col not in pks]
-            if set_cols:
-                sql2 = "UPDATE {} SET {pairs} WHERE {wheres}".format(
-                    quote_identifier(self.name),
-                    pairs=", ".join(
-                        "{} = {}".format(
-                            quote_identifier(col), conversions.get(col, "?")
-                        )
-                        for col in set_cols
-                    ),
-                    wheres=" AND ".join(
-                        "{} = ?".format(quote_identifier(pk)) for pk in pks
-                    ),
-                )
-                queries_and_params.append(
-                    (
-                        sql2,
-                        [record[col] for col in set_cols] + [record[pk] for pk in pks],
-                    )
-                )
-            # We can populate .last_pk right here
-            if num_records_processed == 1:
-                pk_values = tuple(record[pk] for pk in pks)
-                if len(pk_values) == 1:
-                    self.last_pk = pk_values[0]
-                else:
-                    self.last_pk = pk_values
-        return queries_and_params
+        return _build(
+            self.db,
+            self.name,
+            extracts,
+            chunk,
+            all_columns,
+            hash_id,
+            hash_id_columns,
+            upsert,
+            pk,
+            not_null,
+            conversions,
+            num_records_processed,
+            replace,
+            ignore,
+            list_mode,
+        )
 
     def insert_chunk(
         self,
@@ -3275,7 +2810,13 @@ class Table(Queryable):
         ignore,
         list_mode=False,
     ) -> Optional[sqlite3.Cursor]:
-        queries_and_params = self.build_insert_queries_and_params(
+        from .inserter import insert_chunk as _insert_chunk
+
+        return _insert_chunk(
+            self.db,
+            self.name,
+            self.add_missing_columns,
+            alter,
             extracts,
             chunk,
             all_columns,
@@ -3290,57 +2831,6 @@ class Table(Queryable):
             ignore,
             list_mode,
         )
-        result = None
-        with self.db.conn:
-            for query, params in queries_and_params:
-                try:
-                    result = self.db.execute(query, params)
-                except OperationalError as e:
-                    if alter and (" column" in e.args[0]):
-                        # Attempt to add any missing columns, then try again
-                        self.add_missing_columns(chunk)
-                        result = self.db.execute(query, params)
-                    elif e.args[0] == "too many SQL variables":
-                        first_half = chunk[: len(chunk) // 2]
-                        second_half = chunk[len(chunk) // 2 :]
-
-                        self.insert_chunk(
-                            alter,
-                            extracts,
-                            first_half,
-                            all_columns,
-                            hash_id,
-                            hash_id_columns,
-                            upsert,
-                            pk,
-                            not_null,
-                            conversions,
-                            num_records_processed,
-                            replace,
-                            ignore,
-                            list_mode,
-                        )
-
-                        result = self.insert_chunk(
-                            alter,
-                            extracts,
-                            second_half,
-                            all_columns,
-                            hash_id,
-                            hash_id_columns,
-                            upsert,
-                            pk,
-                            not_null,
-                            conversions,
-                            num_records_processed,
-                            replace,
-                            ignore,
-                            list_mode,
-                        )
-
-                    else:
-                        raise
-        return result
 
     def insert(
         self,
