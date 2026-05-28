@@ -1,7 +1,8 @@
-from sqlite_utils import recipes
-from sqlite_utils.utils import sqlite3
+from sqlite_utils.utils import parsedate, parsedatetime, jsonsplit, IGNORE, SET_NULL, sqlite3
 import json
 import pytest
+
+_RECIPES = {"parsedate": parsedate, "parsedatetime": parsedatetime, "jsonsplit": jsonsplit}
 
 
 @pytest.fixture
@@ -19,7 +20,7 @@ def dates_db(fresh_db):
 
 
 def test_parsedate(dates_db):
-    dates_db["example"].convert("dt", recipes.parsedate)
+    dates_db["example"].convert("dt", parsedate)
     assert list(dates_db["example"].rows) == [
         {"id": 1, "dt": "2019-10-05"},
         {"id": 2, "dt": "2019-10-06"},
@@ -29,7 +30,7 @@ def test_parsedate(dates_db):
 
 
 def test_parsedatetime(dates_db):
-    dates_db["example"].convert("dt", recipes.parsedatetime)
+    dates_db["example"].convert("dt", parsedatetime)
     assert list(dates_db["example"].rows) == [
         {"id": 1, "dt": "2019-10-05T12:04:00"},
         {"id": 2, "dt": "2019-10-06T00:05:06"},
@@ -55,7 +56,7 @@ def test_dayfirst_yearfirst(fresh_db, recipe, kwargs, expected):
         pk="id",
     )
     fresh_db["example"].convert(
-        "dt", lambda value: getattr(recipes, recipe)(value, **kwargs)
+        "dt", lambda value: _RECIPES[recipe](value, **kwargs)
     )
     assert list(fresh_db["example"].rows) == [
         {"id": 1, "dt": expected},
@@ -74,11 +75,11 @@ def test_dateparse_errors_raises(fresh_db, fn):
     )
     # Exception in SQLite callback surfaces as OperationalError
     with pytest.raises(sqlite3.OperationalError):
-        fresh_db["example"].convert("dt", lambda value: getattr(recipes, fn)(value))
+        fresh_db["example"].convert("dt", lambda value: _RECIPES[fn](value))
 
 
 @pytest.mark.parametrize("fn", ("parsedate", "parsedatetime"))
-@pytest.mark.parametrize("errors", (recipes.SET_NULL, recipes.IGNORE))
+@pytest.mark.parametrize("errors", (SET_NULL, IGNORE))
 def test_dateparse_errors_handled(fresh_db, fn, errors):
     """Test error handling modes for invalid dates"""
     fresh_db["example"].insert_all(
@@ -88,10 +89,10 @@ def test_dateparse_errors_handled(fresh_db, fn, errors):
         pk="id",
     )
     fresh_db["example"].convert(
-        "dt", lambda value: getattr(recipes, fn)(value, errors=errors)
+        "dt", lambda value: _RECIPES[fn](value, errors=errors)
     )
     rows = list(fresh_db["example"].rows)
-    expected = [{"id": 1, "dt": None if errors is recipes.SET_NULL else "invalid"}]
+    expected = [{"id": 1, "dt": None if errors is SET_NULL else "invalid"}]
     assert rows == expected
 
 
@@ -107,10 +108,10 @@ def test_jsonsplit(fresh_db, delimiter):
     if delimiter is not None:
 
         def fn(value):
-            return recipes.jsonsplit(value, delimiter=delimiter)
+            return jsonsplit(value, delimiter=delimiter)
 
     else:
-        fn = recipes.jsonsplit
+        fn = jsonsplit
 
     fresh_db["example"].convert("tags", fn)
     assert list(fresh_db["example"].rows) == [
@@ -137,10 +138,10 @@ def test_jsonsplit_type(fresh_db, type, expected):
     if type is not None:
 
         def fn(value):
-            return recipes.jsonsplit(value, type=type)
+            return jsonsplit(value, type=type)
 
     else:
-        fn = recipes.jsonsplit
+        fn = jsonsplit
 
     fresh_db["example"].convert("records", fn)
     assert json.loads(fresh_db["example"].get(1)["records"]) == expected

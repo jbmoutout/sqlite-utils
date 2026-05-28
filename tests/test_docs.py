@@ -1,5 +1,5 @@
 from click.testing import CliRunner
-from sqlite_utils import cli, recipes
+from sqlite_utils import cli
 from pathlib import Path
 import pytest
 import re
@@ -50,13 +50,7 @@ def test_convert_help():
 
 @pytest.mark.parametrize(
     "recipe",
-    [
-        n
-        for n in dir(recipes)
-        if not n.startswith("_")
-        and n not in ("json", "parser", "Callable", "Optional")
-        and callable(getattr(recipes, n))
-    ],
+    ["parsedate", "parsedatetime", "jsonsplit"],
 )
 def test_recipes_are_documented(documented_recipes, recipe):
     assert recipe in documented_recipes

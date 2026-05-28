@@ -16,7 +16,6 @@ from sqlite_utils.db import (
 )
 from sqlite_utils.plugins import pm, get_plugins
 from sqlite_utils.utils import maximize_csv_field_size_limit
-from sqlite_utils import recipes
 import textwrap
 import inspect
 import io
@@ -40,6 +39,9 @@ from .utils import (
     rows_from_file,
     Format,
     TypeTracker,
+    parsedate,
+    parsedatetime,
+    jsonsplit,
 )
 
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
@@ -2980,15 +2982,8 @@ def _generate_convert_help():
 
     The following common operations are available as recipe functions:
     """).strip()
-    recipe_names = [
-        n
-        for n in dir(recipes)
-        if not n.startswith("_")
-        and n not in ("json", "parser", "Callable", "Optional")
-        and callable(getattr(recipes, n))
-    ]
-    for name in recipe_names:
-        fn = getattr(recipes, name)
+    recipe_fns = {"parsedate": parsedate, "parsedatetime": parsedatetime, "jsonsplit": jsonsplit}
+    for name, fn in recipe_fns.items():
         help += "\n\nr.{}{}\n\n\b{}".format(
             name, str(inspect.signature(fn)), textwrap.dedent(fn.__doc__.rstrip())
         )
