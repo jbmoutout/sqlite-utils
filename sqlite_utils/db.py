@@ -1877,21 +1877,6 @@ class Table(Queryable):
                         )
                     )
 
-        new_table_name = "{}_new_{}".format(
-            self.name, tmp_suffix or os.urandom(6).hex()
-        )
-        current_column_pairs = list(self.columns_dict.items())
-        new_column_pairs = []
-        copy_from_to = {column: column for column, _ in current_column_pairs}
-        for name, type_ in current_column_pairs:
-            type_ = types.get(name) or type_
-            if name in drop:
-                del [copy_from_to[name]]
-                continue
-            new_name = rename.get(name) or name
-            new_column_pairs.append((new_name, type_))
-            copy_from_to[name] = new_name
-
         if pk is DEFAULT:
             pks_renamed = tuple(
                 rename.get(p.name) or p.name for p in self.columns if p.is_pk
@@ -1901,90 +1886,29 @@ class Table(Queryable):
             else:
                 pk = pks_renamed
 
-        # not_null may be a set or dict, need to convert to a set
-        create_table_not_null = {
-            rename.get(c.name) or c.name
-            for c in self.columns
-            if c.notnull
-            if c.name not in drop
-        }
-        if isinstance(not_null, dict):
-            # Remove any columns with a value of False
-            for key, value in not_null.items():
-                # Column may have been renamed
-                key = rename.get(key) or key
-                if value is False and key in create_table_not_null:
-                    create_table_not_null.remove(key)
-                else:
-                    create_table_not_null.add(key)
-        elif isinstance(not_null, set):
-            create_table_not_null.update((rename.get(k) or k) for k in not_null)
-        elif not not_null:
-            pass
-        else:
-            assert False, "not_null must be a dict or a set or None, it was {}".format(
-                repr(not_null)
-            )
-        # defaults=
-        create_table_defaults = {
-            (rename.get(c.name) or c.name): c.default_value
-            for c in self.columns
-            if c.default_value is not None and c.name not in drop
-        }
-        if defaults is not None:
-            create_table_defaults.update(
-                {rename.get(c) or c: v for c, v in defaults.items()}
-            )
-
-        if column_order is not None:
-            column_order = [rename.get(col) or col for col in column_order]
-
-        sqls = []
-        sqls.append(
-            self.db.create_table_sql(
-                new_table_name,
-                dict(new_column_pairs),
-                pk=pk,
-                not_null=create_table_not_null,
-                defaults=create_table_defaults,
-                foreign_keys=create_table_foreign_keys,
-                column_order=column_order,
-                strict=self.strict,
-            ).strip()
+        # Delegate SQL generation to SQLGenerator
+        create_table_foreign_keys = list(
+            self.db.resolve_foreign_keys(self.name, create_table_foreign_keys)
+        )
+        sqls = self.db._sql_gen.transform_sql(
+            self.name,
+            types=types,
+            rename=rename,
+            drop=drop,
+            pk=pk,
+            not_null=not_null,
+            defaults=defaults,
+            existing_columns_dict=self.columns_dict,
+            existing_foreign_keys=create_table_foreign_keys,
+            existing_column_objects=self.columns,
+            existing_indexes=self.indexes,
+            existing_strict=self.strict,
+            column_order=column_order,
+            tmp_suffix=tmp_suffix,
+            keep_table=keep_table,
+            column_type_mapping=COLUMN_TYPE_MAPPING,
         )
 
-        # Copy across data, respecting any renamed columns
-        new_cols = []
-        old_cols = []
-        for from_, to_ in copy_from_to.items():
-            old_cols.append(from_)
-            new_cols.append(to_)
-        # Ensure rowid is copied too
-        if "rowid" not in new_cols:
-            new_cols.insert(0, "rowid")
-            old_cols.insert(0, "rowid")
-        copy_sql = "INSERT INTO {} ({new_cols})\n   SELECT {old_cols} FROM {};".format(
-            quote_identifier(new_table_name),
-            quote_identifier(self.name),
-            old_cols=", ".join(quote_identifier(col) for col in old_cols),
-            new_cols=", ".join(quote_identifier(col) for col in new_cols),
-        )
-        sqls.append(copy_sql)
-        # Drop (or keep) the old table
-        if keep_table:
-            sqls.append(
-                "ALTER TABLE {} RENAME TO {};".format(
-                    quote_identifier(self.name), quote_identifier(keep_table)
-                )
-            )
-        else:
-            sqls.append("DROP TABLE {};".format(quote_identifier(self.name)))
-        # Rename the new one
-        sqls.append(
-            "ALTER TABLE {} RENAME TO {};".format(
-                quote_identifier(new_table_name), quote_identifier(self.name)
-            )
-        )
         # Re-add existing indexes
         for index in self.indexes:
             if index.origin != "pk":
@@ -2378,8 +2302,9 @@ class Table(Queryable):
         tokenize: Optional[str] = None,
         replace: bool = False,
     ):
-        create_fts_sql = self.db._sql_gen.enable_fts_sql(
-            self.name, columns, fts_version=fts_version, tokenize=tokenize
+        create_fts_sql, triggers_sql = self.db._sql_gen.enable_fts_sql(
+            self.name, columns, fts_version=fts_version, tokenize=tokenize,
+            create_triggers=create_triggers,
         )
         should_recreate = False
         if replace and self.db["{}_fts".format(self.name)].exists():
@@ -2400,9 +2325,8 @@ class Table(Queryable):
         self.db.executescript(create_fts_sql)
         self.populate_fts(columns)
 
-        if create_triggers:
-            triggers = self.db._sql_gen.enable_fts_triggers_sql(self.name, columns)
-            self.db.executescript(triggers)
+        if triggers_sql:
+            self.db.executescript(triggers_sql)
         return self
 
     def populate_fts(self, columns: Iterable[str]) -> "Table":
@@ -2861,6 +2785,7 @@ class Table(Queryable):
         values = self._process_insert_records(
             extracts, chunk, all_columns, hash_id, hash_id_columns, list_mode
         )
+        self.db.supports_on_conflict
         queries_and_params = self.db._sql_gen.build_insert_queries(
             self.name,
             all_columns,

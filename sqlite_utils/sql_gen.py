@@ -331,8 +331,9 @@ class SQLGenerator:
         columns: Iterable[str],
         fts_version: str = "FTS5",
         tokenize: Optional[str] = None,
-    ) -> str:
-        return textwrap.dedent("""
+        create_triggers: bool = False,
+    ) -> Tuple[str, Optional[str]]:
+        create_sql = textwrap.dedent("""
             CREATE VIRTUAL TABLE {table_fts} USING {fts_version} (
                 {columns},{tokenize}
                 content={table}
@@ -344,19 +345,15 @@ class SQLGenerator:
             fts_version=fts_version,
             tokenize="\n    tokenize='{}',".format(tokenize) if tokenize else "",
         )
-
-    def enable_fts_triggers_sql(
-        self,
-        table_name: str,
-        columns: Iterable[str],
-    ) -> str:
+        if not create_triggers:
+            return create_sql, None
         columns_list = list(columns)
         old_cols = ", ".join("old.{}".format(quote_identifier(c)) for c in columns_list)
         new_cols = ", ".join("new.{}".format(quote_identifier(c)) for c in columns_list)
         columns_quoted = ", ".join(quote_identifier(c) for c in columns_list)
         table = quote_identifier(table_name)
         table_fts = quote_identifier(table_name + "_fts")
-        return textwrap.dedent("""
+        triggers_sql = textwrap.dedent("""
             CREATE TRIGGER {table_ai} AFTER INSERT ON {table} BEGIN
               INSERT INTO {table_fts} (rowid, {columns}) VALUES (new.rowid, {new_cols});
             END;
@@ -377,6 +374,7 @@ class SQLGenerator:
             old_cols=old_cols,
             new_cols=new_cols,
         )
+        return create_sql, triggers_sql
 
     def populate_fts_sql(
         self,
@@ -479,13 +477,7 @@ class SQLGenerator:
             table_name, tmp_suffix or os.urandom(6).hex()
         )
 
-        pks_renamed = tuple(
-            rename.get(p.name) or p.name for p in existing_column_objects if p.is_pk
-        )
-        if len(pks_renamed) == 1:
-            transform_pk = pks_renamed[0]
-        else:
-            transform_pk = pks_renamed
+        transform_pk = pk
 
         create_table_not_null = {
             rename.get(c.name) or c.name
@@ -559,11 +551,4 @@ class SQLGenerator:
                 quote_identifier(new_table_name), quote_identifier(table_name)
             )
         )
-        for index in existing_indexes:
-            if index.origin != "pk":
-                for col in index.columns:
-                    if col in rename.keys() or col in drop:
-                        raise ValueError(
-                            f"Index '{index.name}' column '{col}' is not in updated table"
-                        )
         return sqls
