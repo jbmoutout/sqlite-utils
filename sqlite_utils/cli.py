@@ -27,19 +27,17 @@ import pdb
 import sys
 import csv as csv_std
 import tabulate
+from sqlite_utils.ingester import ingest, IngestionError, ConvertError, BadJSONError
+
 from .utils import (
     OperationalError,
     _compile_code,
     chunks,
     file_progress,
     find_spatialite,
-    flatten as _flatten,
     sqlite3,
-    decode_base64_values,
     progressbar,
-    rows_from_file,
     Format,
-    TypeTracker,
 )
 
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
@@ -1026,163 +1024,114 @@ def insert_upsert_implementation(
 
     # The --sniff option needs us to buffer the file to peek ahead
     sniff_buffer = None
-    decoded_buffer = None
+    sniff_delimiter = None
+    sniff_quotechar = None
     if sniff:
         sniff_buffer = io.BufferedReader(file, buffer_size=4096)
         decoded_buffer = io.TextIOWrapper(sniff_buffer, encoding=encoding)
+        first_bytes = sniff_buffer.peek(2048)
+        sniff_dialect = csv_std.Sniffer().sniff(
+            first_bytes.decode(encoding, "ignore")
+        )
+        sniff_delimiter = sniff_dialect.delimiter
+        sniff_quotechar = sniff_dialect.quotechar
     else:
         decoded_buffer = io.TextIOWrapper(file, encoding=encoding)
 
-    tracker = None
+    ingest_format = None
+    if csv or tsv:
+        ingest_format = "tsv" if tsv else "csv"
+    elif nl:
+        ingest_format = "nl"
+
     with file_progress(decoded_buffer, silent=silent) as decoded:
-        if csv or tsv:
-            if sniff:
-                # Read first 2048 bytes and use that to detect
-                assert sniff_buffer is not None
-                first_bytes = sniff_buffer.peek(2048)
-                dialect = csv_std.Sniffer().sniff(
-                    first_bytes.decode(encoding, "ignore")
-                )
-            else:
-                dialect = "excel-tab" if tsv else "excel"
-            csv_reader_args: dict[str, Any] = {"dialect": dialect}
-            if delimiter:
-                csv_reader_args["delimiter"] = delimiter
-            if quotechar:
-                csv_reader_args["quotechar"] = quotechar
-            reader = csv_std.reader(decoded, **csv_reader_args)  # type: ignore
-            first_row = next(reader)
-            if no_headers:
-                headers = ["untitled_{}".format(i + 1) for i in range(len(first_row))]
-                reader = itertools.chain([first_row], reader)
-            else:
-                headers = first_row
-            if empty_null:
-                docs = (
-                    dict(zip(headers, [None if cell == "" else cell for cell in row]))
-                    for row in reader
-                )
-            else:
-                docs = (dict(zip(headers, row)) for row in reader)
-            # detect_types is now the default, unless --no-detect-types is passed
-            if not no_detect_types:
-                tracker = TypeTracker()
-                docs = tracker.wrap(docs)
-        elif lines:
-            docs = ({"line": line.strip()} for line in decoded)
-        elif text:
-            docs = ({"text": decoded.read()},)
-        else:
-            try:
-                if nl:
-                    docs = (json.loads(line) for line in decoded if line.strip())
-                else:
-                    docs = json.load(decoded)
-                    if isinstance(docs, dict):
-                        docs = [docs]
-            except json.decoder.JSONDecodeError as ex:
-                raise click.ClickException(
-                    "Invalid JSON - use --csv for CSV or --tsv for TSV files\n\nJSON error: {}".format(
-                        ex
-                    )
-                )
-            if flatten:
-                docs = (_flatten(doc) for doc in docs)
-
-        if stop_after:
-            docs = itertools.islice(docs, stop_after)
-
-        if convert:
-            variable = "row"
-            if lines:
-                variable = "line"
-            elif text:
-                variable = "text"
-            fn = _compile_code(convert, imports, variable=variable)
-            if lines:
-                docs = (fn(doc["line"]) for doc in docs)
-            elif text:
-                # Special case: this is allowed to be an iterable
-                text_value = list(docs)[0]["text"]
-                fn_return = fn(text_value)
-                if isinstance(fn_return, dict):
-                    docs = [fn_return]
-                else:
-                    try:
-                        docs = iter(fn_return)
-                    except TypeError:
-                        raise click.ClickException(
-                            "--convert must return dict or iterator"
-                        )
-            else:
-                docs = (fn(doc) or doc for doc in docs)
-
-        extra_kwargs = {
-            "ignore": ignore,
-            "replace": replace,
-            "truncate": truncate,
-            "analyze": analyze,
-            "strict": strict,
-        }
-        if not_null:
-            extra_kwargs["not_null"] = set(not_null)
-        if default:
-            extra_kwargs["defaults"] = dict(default)
-        if upsert:
-            extra_kwargs["upsert"] = upsert
-
-        # docs should all be dictionaries
-        docs = (verify_is_dict(doc) for doc in docs)
-
-        # Apply {"$base64": true, ...} decoding, if needed
-        docs = (decode_base64_values(doc) for doc in docs)
-
-        # For bulk_sql= we use cursor.executemany() instead
-        if bulk_sql:
-            if batch_size:
-                doc_chunks = chunks(docs, batch_size)
-            else:
-                doc_chunks = [docs]
-            for doc_chunk in doc_chunks:
-                with db.conn:
-                    db.conn.cursor().executemany(bulk_sql, doc_chunk)
-            return
-
         try:
-            db.table(table).insert_all(
-                docs, pk=pk, batch_size=batch_size, alter=alter, **extra_kwargs
+            result = ingest(
+                decoded,
+                format=ingest_format,
+                encoding=encoding,
+                flatten=flatten,
+                empty_null=empty_null,
+                lines=lines,
+                text=text,
+                convert=convert,
+                imports=imports,
+                detect_types=not no_detect_types,
+                delimiter=delimiter or sniff_delimiter,
+                quotechar=quotechar or sniff_quotechar,
+                no_headers=no_headers,
+                stop_after=stop_after,
             )
-        except Exception as e:
-            if (
-                isinstance(e, OperationalError)
-                and e.args
-                and (
-                    "has no column named" in e.args[0] or "no such column" in e.args[0]
-                )
-            ):
-                raise click.ClickException(
-                    "{}\n\nTry using --alter to add additional columns".format(
-                        e.args[0]
-                    )
-                )
-            # If we can find sql= and parameters= arguments, show those
-            variables = _find_variables(e.__traceback__, ["sql", "parameters"])
-            if "sql" in variables and "parameters" in variables:
-                raise click.ClickException(
-                    "{}\n\nsql = {}\nparameters = {}".format(
-                        str(e), variables["sql"], variables["parameters"]
-                    )
-                )
-            else:
-                raise
-        if tracker is not None:
-            db.table(table).transform(types=tracker.types)
+            docs = result.rows
 
-        # Clean up open file-like objects
-        if sniff_buffer:
-            sniff_buffer.close()
-        if decoded_buffer:
-            decoded_buffer.close()
+            extra_kwargs = {
+                "ignore": ignore,
+                "replace": replace,
+                "truncate": truncate,
+                "analyze": analyze,
+                "strict": strict,
+            }
+            if not_null:
+                extra_kwargs["not_null"] = set(not_null)
+            if default:
+                extra_kwargs["defaults"] = dict(default)
+            if upsert:
+                extra_kwargs["upsert"] = upsert
+
+            # For bulk_sql= we use cursor.executemany() instead
+            if bulk_sql:
+                if batch_size:
+                    doc_chunks = chunks(docs, batch_size)
+                else:
+                    doc_chunks = [docs]
+                for doc_chunk in doc_chunks:
+                    with db.conn:
+                        db.conn.cursor().executemany(bulk_sql, doc_chunk)
+                return
+
+            try:
+                db.table(table).insert_all(
+                    docs, pk=pk, batch_size=batch_size, alter=alter, **extra_kwargs
+                )
+            except Exception as e:
+                if (
+                    isinstance(e, OperationalError)
+                    and e.args
+                    and (
+                        "has no column named" in e.args[0]
+                        or "no such column" in e.args[0]
+                    )
+                ):
+                    raise click.ClickException(
+                        "{}\n\nTry using --alter to add additional columns".format(
+                            e.args[0]
+                        )
+                    )
+                variables = _find_variables(e.__traceback__, ["sql", "parameters"])
+                if "sql" in variables and "parameters" in variables:
+                    raise click.ClickException(
+                        "{}\n\nsql = {}\nparameters = {}".format(
+                            str(e), variables["sql"], variables["parameters"]
+                        )
+                    )
+                else:
+                    raise
+
+            if result.detected_types:
+                db.table(table).transform(types=result.detected_types)
+        except BadJSONError as ex:
+            raise click.ClickException(
+                "Invalid JSON - use --csv for CSV or --tsv for TSV files\n\nJSON error: {}".format(
+                    ex
+                )
+            )
+        except (IngestionError, ConvertError) as ex:
+            raise click.ClickException(str(ex))
+
+    if sniff_buffer:
+        sniff_buffer.close()
+    if decoded_buffer:
+        decoded_buffer.close()
 
 
 def _find_variables(tb, vars):
@@ -2023,17 +1972,19 @@ def memory(
             fp = file_path.open("rb")
             should_close_fp = True
         try:
-            rows, format_used = rows_from_file(fp, format=format, encoding=encoding)
-            tracker = None
-            if format_used in (Format.CSV, Format.TSV) and not no_detect_types:
-                tracker = TypeTracker()
-                rows = tracker.wrap(rows)
-            if flatten:
-                rows = (_flatten(row) for row in rows)
-
-            db.table(file_table).insert_all(rows, alter=True)
-            if tracker is not None:
-                db.table(file_table).transform(types=tracker.types)
+            ingest_kwargs = {}
+            if encoding:
+                ingest_kwargs["encoding"] = encoding
+            result = ingest(
+                fp,
+                format=format.name.lower() if format else None,
+                flatten=flatten,
+                detect_types=not no_detect_types,
+                **ingest_kwargs,
+            )
+            db.table(file_table).insert_all(result.rows, alter=True)
+            if result.detected_types:
+                db.table(file_table).transform(types=result.detected_types)
             # Add convenient t / t1 / t2 views
             view_names = ["t{}".format(i + 1)]
             if i == 0:
@@ -3345,14 +3296,6 @@ def json_binary(value):
         return {"$base64": True, "encoded": base64.b64encode(value).decode("latin-1")}
     else:
         raise TypeError
-
-
-def verify_is_dict(doc):
-    if not isinstance(doc, dict):
-        raise click.ClickException(
-            "Rows must all be dictionaries, got: {}".format(repr(doc)[:1000])
-        )
-    return doc
 
 
 def _load_extensions(db, load_extension):
