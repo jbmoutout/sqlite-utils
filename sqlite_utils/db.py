@@ -10,6 +10,7 @@ from .utils import (
     find_spatialite,
 )
 import binascii
+import warnings
 from collections import namedtuple
 from collections.abc import Mapping
 import contextlib
@@ -2547,6 +2548,9 @@ class Table(Queryable):
         """
         Enable SQLite full-text search against the specified columns.
 
+        .. deprecated::
+            Use ``table.fts.enable()`` instead.
+
         See :ref:`python_api_fts` for more details.
 
         :param columns: List of column names to include in the search index.
@@ -2555,167 +2559,85 @@ class Table(Queryable):
         :param tokenize: Custom SQLite tokenizer to use, for example ``"porter"`` to enable Porter stemming.
         :param replace: Should any existing FTS index for this table be replaced by the new one?
         """
-        create_fts_sql = (
-            textwrap.dedent("""
-            CREATE VIRTUAL TABLE {table_fts} USING {fts_version} (
-                {columns},{tokenize}
-                content={table}
-            )
-        """)
-            .strip()
-            .format(
-                table=quote_identifier(self.name),
-                table_fts=quote_identifier(self.name + "_fts"),
-                columns=", ".join(quote_identifier(c) for c in columns),
-                fts_version=fts_version,
-                tokenize="\n    tokenize='{}',".format(tokenize) if tokenize else "",
-            )
+        warnings.warn(
+            "Use table.fts.enable() instead of table.enable_fts()",
+            FutureWarning,
+            stacklevel=2,
         )
-        should_recreate = False
-        if replace and self.db["{}_fts".format(self.name)].exists():
-            # Does the table need to be recreated?
-            fts_schema = self.db["{}_fts".format(self.name)].schema
-            if fts_schema != create_fts_sql:
-                should_recreate = True
-            expected_triggers = {self.name + suffix for suffix in ("_ai", "_ad", "_au")}
-            existing_triggers = {t.name for t in self.triggers}
-            has_triggers = existing_triggers.issuperset(expected_triggers)
-            if has_triggers != create_triggers:
-                should_recreate = True
-            if not should_recreate:
-                # Table with correct configuration already exists
-                return self
-
-        if should_recreate:
-            self.disable_fts()
-
-        self.db.executescript(create_fts_sql)
-        self.populate_fts(columns)
-
-        if create_triggers:
-            old_cols = ", ".join("old.{}".format(quote_identifier(c)) for c in columns)
-            new_cols = ", ".join("new.{}".format(quote_identifier(c)) for c in columns)
-            columns_quoted = ", ".join(quote_identifier(c) for c in columns)
-            table = quote_identifier(self.name)
-            table_fts = quote_identifier(self.name + "_fts")
-            triggers = (
-                textwrap.dedent("""
-                CREATE TRIGGER {table_ai} AFTER INSERT ON {table} BEGIN
-                  INSERT INTO {table_fts} (rowid, {columns}) VALUES (new.rowid, {new_cols});
-                END;
-                CREATE TRIGGER {table_ad} AFTER DELETE ON {table} BEGIN
-                  INSERT INTO {table_fts} ({table_fts}, rowid, {columns}) VALUES('delete', old.rowid, {old_cols});
-                END;
-                CREATE TRIGGER {table_au} AFTER UPDATE ON {table} BEGIN
-                  INSERT INTO {table_fts} ({table_fts}, rowid, {columns}) VALUES('delete', old.rowid, {old_cols});
-                  INSERT INTO {table_fts} (rowid, {columns}) VALUES (new.rowid, {new_cols});
-                END;
-            """)
-                .strip()
-                .format(
-                    table=table,
-                    table_fts=table_fts,
-                    table_ai=quote_identifier(self.name + "_ai"),
-                    table_ad=quote_identifier(self.name + "_ad"),
-                    table_au=quote_identifier(self.name + "_au"),
-                    columns=columns_quoted,
-                    old_cols=old_cols,
-                    new_cols=new_cols,
-                )
-            )
-            self.db.executescript(triggers)
-        return self
+        return self.fts.enable(
+            columns,
+            fts_version=fts_version,
+            create_triggers=create_triggers,
+            tokenize=tokenize,
+            replace=replace,
+        )
 
     def populate_fts(self, columns: Iterable[str]) -> "Table":
         """
         Update the associated SQLite full-text search index with the latest data from the
         table for the specified columns.
 
-        :param columns: Columns to populate the data for
+        .. deprecated::
+            Use ``table.fts.populate()`` instead.
         """
-        columns_quoted = ", ".join(quote_identifier(c) for c in columns)
-        sql = (
-            textwrap.dedent("""
-            INSERT INTO {table_fts} (rowid, {columns})
-                SELECT rowid, {columns} FROM {table};
-        """)
-            .strip()
-            .format(
-                table=quote_identifier(self.name),
-                table_fts=quote_identifier(self.name + "_fts"),
-                columns=columns_quoted,
-            )
+        warnings.warn(
+            "Use table.fts.populate() instead of table.populate_fts()",
+            FutureWarning,
+            stacklevel=2,
         )
-        self.db.executescript(sql)
-        return self
+        return self.fts.populate(columns)
 
     def disable_fts(self) -> "Table":
-        "Remove any full-text search index and related triggers configured for this table."
-        fts_table = self.detect_fts()
-        if fts_table:
-            self.db[fts_table].drop()
-        # Now delete the triggers that related to that table
-        sql = textwrap.dedent("""
-            SELECT name FROM sqlite_master
-                WHERE type = 'trigger'
-                AND (sql LIKE '% INSERT INTO [{}]%' OR sql LIKE '% INSERT INTO "{}"%')
-        """).strip().format(fts_table, fts_table)
-        trigger_names = []
-        for row in self.db.execute(sql).fetchall():
-            trigger_names.append(row[0])
-        with self.db.conn:
-            for trigger_name in trigger_names:
-                self.db.execute(
-                    "DROP TRIGGER IF EXISTS {}".format(quote_identifier(trigger_name))
-                )
-        return self
+        """Remove any full-text search index and related triggers configured for this table.
+
+        .. deprecated::
+            Use ``table.fts.disable()`` instead.
+        """
+        warnings.warn(
+            "Use table.fts.disable() instead of table.disable_fts()",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return self.fts.disable()
 
     def rebuild_fts(self) -> "Table":
-        "Run the ``rebuild`` operation against the associated full-text search index table."
-        fts_table = self.detect_fts()
-        if fts_table is None:
-            # Assume this is itself an FTS table
-            fts_table = self.name
-        self.db.execute(
-            "INSERT INTO {table}({table}) VALUES('rebuild');".format(
-                table=quote_identifier(fts_table)
-            )
+        """Run the ``rebuild`` operation against the associated full-text search index table.
+
+        .. deprecated::
+            Use ``table.fts.rebuild()`` instead.
+        """
+        warnings.warn(
+            "Use table.fts.rebuild() instead of table.rebuild_fts()",
+            FutureWarning,
+            stacklevel=2,
         )
-        return self
+        return self.fts.rebuild()
 
     def detect_fts(self) -> Optional[str]:
-        "Detect if table has a corresponding FTS virtual table and return it"
-        sql = textwrap.dedent("""
-            SELECT name FROM sqlite_master
-                WHERE rootpage = 0
-                AND (
-                    sql LIKE :like
-                    OR sql LIKE :like2
-                    OR (
-                        tbl_name = :table
-                        AND sql LIKE '%VIRTUAL TABLE%USING FTS%'
-                    )
-                )
-        """).strip()
-        args = {
-            "like": '%VIRTUAL TABLE%USING FTS%content="{}"%'.format(self.name),
-            "like2": '%VIRTUAL TABLE%USING FTS%content="{}"%'.format(self.name),
-            "table": self.name,
-        }
-        rows = self.db.execute(sql, args).fetchall()
-        if len(rows) == 0:
-            return None
-        else:
-            return rows[0][0]
+        """Detect if table has a corresponding FTS virtual table and return it
+
+        .. deprecated::
+            Use ``table.fts.detect()`` instead.
+        """
+        warnings.warn(
+            "Use table.fts.detect() instead of table.detect_fts()",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return self.fts.detect()
 
     def optimize(self) -> "Table":
-        "Run the ``optimize`` operation against the associated full-text search index table."
-        fts_table = self.detect_fts()
-        if fts_table is not None:
-            self.db.execute("""
-                INSERT INTO {table} ({table}) VALUES ("optimize");
-            """.strip().format(table=quote_identifier(fts_table)))
-        return self
+        """Run the ``optimize`` operation against the associated full-text search index table.
+
+        .. deprecated::
+            Use ``table.fts.optimize()`` instead.
+        """
+        warnings.warn(
+            "Use table.fts.optimize() instead of table.optimize()",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return self.fts.optimize()
 
     def search_sql(
         self,
@@ -2726,74 +2648,24 @@ class Table(Queryable):
         where: Optional[str] = None,
         include_rank: bool = False,
     ) -> str:
-        """ "
-        Return SQL string that can be used to execute searches against this table.
+        """Return SQL string that can be used to execute searches against this table.
 
-        :param columns: Columns to search against
-        :param order_by: Column or SQL expression to sort by
-        :param limit: SQL limit
-        :param offset: SQL offset
-        :param where: Extra SQL fragment for the WHERE clause
-        :param include_rank: Select the search rank column in the final query
+        .. deprecated::
+            Use ``table.fts.search_sql()`` instead.
         """
-        # Pick names for table and rank column that don't clash
-        original = "original_" if self.name == "original" else "original"
-        original_quoted = quote_identifier(original)
-        columns_sql = "*"
-        columns_with_prefix_sql = "{}.*".format(original_quoted)
-        if columns:
-            columns_sql = ",\n        ".join(quote_identifier(c) for c in columns)
-            columns_with_prefix_sql = ",\n    ".join(
-                "{}.{}".format(original_quoted, quote_identifier(c)) for c in columns
-            )
-        fts_table = self.detect_fts()
-        assert fts_table, "Full-text search is not configured for table '{}'".format(
-            self.name
+        warnings.warn(
+            "Use table.fts.search_sql() instead of table.search_sql()",
+            FutureWarning,
+            stacklevel=2,
         )
-        fts_table_quoted = quote_identifier(fts_table)
-        virtual_table_using = self.db.table(fts_table).virtual_table_using
-        sql = textwrap.dedent("""
-        with {original} as (
-            select
-                rowid,
-                {columns}
-            from {dbtable}{where_clause}
+        return self.fts.search_sql(
+            columns=columns,
+            order_by=order_by,
+            limit=limit,
+            offset=offset,
+            where=where,
+            include_rank=include_rank,
         )
-        select
-            {columns_with_prefix}
-        from
-            {original}
-            join {fts_table} on {original}.rowid = {fts_table}.rowid
-        where
-            {fts_table} match :query
-        order by
-            {order_by}
-        {limit_offset}
-        """).strip()
-        if virtual_table_using == "FTS5":
-            rank_implementation = "{}.rank".format(fts_table_quoted)
-        else:
-            self.db.register_fts4_bm25()
-            rank_implementation = "rank_bm25(matchinfo({}, 'pcnalx'))".format(
-                fts_table_quoted
-            )
-        if include_rank:
-            columns_with_prefix_sql += ",\n    " + rank_implementation + " rank"
-        limit_offset = ""
-        if limit is not None:
-            limit_offset += " limit {}".format(limit)
-        if offset is not None:
-            limit_offset += " offset {}".format(offset)
-        return sql.format(
-            dbtable=quote_identifier(self.name),
-            where_clause="\n    where {}".format(where) if where else "",
-            original=original_quoted,
-            columns=columns_sql,
-            columns_with_prefix=columns_with_prefix_sql,
-            fts_table=fts_table_quoted,
-            order_by=order_by or rank_implementation,
-            limit_offset=limit_offset.strip(),
-        ).strip()
 
     def search(
         self,
@@ -2811,43 +2683,36 @@ class Table(Queryable):
         Execute a search against this table using SQLite full-text search, returning a sequence of
         dictionaries for each row.
 
-        :param q: Terms to search for
-        :param order_by: Defaults to order by rank, or specify a column here.
-        :param columns: List of columns to return, defaults to all columns.
-        :param limit: Optional integer limit for returned rows.
-        :param offset: Optional integer SQL offset.
-        :param where: Extra SQL fragment for the WHERE clause
-        :param where_args: Arguments to use for :param placeholders in the extra WHERE clause
-        :param include_rank: Select the search rank column in the final query
-        :param quote: Apply quoting to disable any special characters in the search query
-
-        See :ref:`python_api_fts_search`.
+        .. deprecated::
+            Use ``table.fts.search()`` instead.
         """
-        args = {"query": self.db.quote_fts(q) if quote else q}
-        if where_args and "query" in where_args:
-            raise ValueError(
-                "'query' is a reserved key and cannot be passed to where_args for .search()"
-            )
-        if where_args:
-            args.update(where_args)
-
-        cursor = self.db.execute(
-            self.search_sql(
-                order_by=order_by,
-                columns=columns,
-                limit=limit,
-                offset=offset,
-                where=where,
-                include_rank=include_rank,
-            ),
-            args,
+        warnings.warn(
+            "Use table.fts.search() instead of table.search()",
+            FutureWarning,
+            stacklevel=2,
         )
-        columns = [c[0] for c in cursor.description]
-        for row in cursor:
-            yield dict(zip(columns, row))
+        return self.fts.search(
+            q,
+            order_by=order_by,
+            columns=columns,
+            limit=limit,
+            offset=offset,
+            where=where,
+            where_args=where_args,
+            include_rank=include_rank,
+            quote=quote,
+        )
 
     def value_or_default(self, key: str, value: Any) -> Any:
         return self._defaults[key] if value is DEFAULT else value
+
+    @property
+    def fts(self) -> "FTSModule":
+        from .fts import FTSModule as _FTSModule
+
+        if not hasattr(self, "_fts_module"):
+            self._fts_module = _FTSModule(self)
+        return self._fts_module
 
     def delete(self, pk_values: Union[list, tuple, str, int, float]) -> "Table":
         """
