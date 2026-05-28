@@ -9,6 +9,25 @@ from .utils import (
     progressbar,
     find_spatialite,
 )
+from sqlite_utils.core.sql import (
+    COLUMN_TYPE_MAPPING,
+    DEFAULT,
+    ForeignKey,
+    ForeignKeyIndicator,
+    ForeignKeysType,
+    Index,
+    TransformError,
+    Trigger,
+    XIndex,
+    XIndexColumn,
+    DescIndex,
+    Default,
+    quote_identifier,
+    create_table_sql as _build_create_table_sql,
+    create_index_sql as _build_create_index_sql,
+    fts_search_sql as _build_fts_search_sql,
+    transform_sql as _build_transform_sql,
+)
 import binascii
 from collections import namedtuple
 from collections.abc import Mapping
@@ -73,27 +92,6 @@ USING\s+(?P<using>\w+)          # for example USING FTS5
     re.VERBOSE | re.IGNORECASE,
 )
 
-
-def quote_identifier(identifier: str) -> str:
-    """
-    Quote an identifier (table name, column name, etc.) using double quotes.
-
-    Double quotes inside the identifier are escaped by doubling them.
-    """
-    return '"{}"'.format(identifier.replace('"', '""'))
-
-
-pd: Any = None
-try:
-    pd = importlib.import_module("pandas")
-except ImportError:
-    pd = None
-
-np: Any = None
-try:
-    np = importlib.import_module("numpy")
-except ImportError:
-    np = None
 
 Column = namedtuple(
     "Column", ("cid", "name", "type", "notnull", "default_value", "is_pk")
@@ -161,99 +159,7 @@ Summary information about a column, see :ref:`python_api_analyze_column`.
     The ``N`` least common values as a list of ``(value, count)`` tuples, or ``None`` if the table is entirely distinct
     or if the number of distinct values is less than N (since they will already have been returned in ``most_common``)
 """
-ForeignKey = namedtuple(
-    "ForeignKey", ("table", "column", "other_table", "other_column")
-)
-Index = namedtuple("Index", ("seq", "name", "unique", "origin", "partial", "columns"))
-XIndex = namedtuple("XIndex", ("name", "columns"))
-XIndexColumn = namedtuple(
-    "XIndexColumn", ("seqno", "cid", "name", "desc", "coll", "key")
-)
-Trigger = namedtuple("Trigger", ("name", "table", "sql"))
-
-
-class TransformError(Exception):
-    pass
-
-
-ForeignKeyIndicator = Union[
-    str,
-    ForeignKey,
-    Tuple[str, str],
-    Tuple[str, str, str],
-    Tuple[str, str, str, str],
-]
-
-ForeignKeysType = Union[Iterable[ForeignKeyIndicator], List[ForeignKeyIndicator]]
-
-
-class Default:
-    pass
-
-
-DEFAULT = Default()
-
 Tracer = Callable[[str, Optional[Union[Sequence[Any], Dict[str, Any]]]], None]
-
-
-COLUMN_TYPE_MAPPING: Dict[Any, str] = {
-    float: "REAL",
-    int: "INTEGER",
-    bool: "INTEGER",
-    str: "TEXT",
-    dict: "TEXT",
-    tuple: "TEXT",
-    list: "TEXT",
-    bytes.__class__: "BLOB",
-    bytes: "BLOB",
-    memoryview: "BLOB",
-    datetime.datetime: "TEXT",
-    datetime.date: "TEXT",
-    datetime.time: "TEXT",
-    datetime.timedelta: "TEXT",
-    decimal.Decimal: "REAL",
-    None.__class__: "TEXT",
-    uuid.UUID: "TEXT",
-    # SQLite explicit types
-    "TEXT": "TEXT",
-    "INTEGER": "INTEGER",
-    "FLOAT": "FLOAT",
-    "REAL": "REAL",
-    "BLOB": "BLOB",
-    "text": "TEXT",
-    "str": "TEXT",
-    "integer": "INTEGER",
-    "int": "INTEGER",
-    "float": "REAL",
-    "real": "REAL",
-    "blob": "BLOB",
-    "bytes": "BLOB",
-}
-# If numpy is available, add more types
-if np:
-    try:
-        COLUMN_TYPE_MAPPING.update(
-            {
-                np.int8: "INTEGER",
-                np.int16: "INTEGER",
-                np.int32: "INTEGER",
-                np.int64: "INTEGER",
-                np.uint8: "INTEGER",
-                np.uint16: "INTEGER",
-                np.uint32: "INTEGER",
-                np.uint64: "INTEGER",
-                np.float16: "REAL",
-                np.float32: "REAL",
-                np.float64: "REAL",
-            }
-        )
-    except AttributeError:
-        # https://github.com/simonw/sqlite-utils/issues/632
-        pass
-
-# If pandas is available, add more types
-if pd:
-    COLUMN_TYPE_MAPPING.update({pd.Timestamp: "TEXT"})  # type: ignore
 
 
 class AlterError(Exception):
@@ -286,10 +192,6 @@ class PrimaryKeyRequired(Exception):
 
 class InvalidColumns(Exception):
     "Specified columns do not exist"
-
-
-class DescIndex(str):
-    pass
 
 
 class BadMultiValues(Exception):
@@ -923,64 +825,35 @@ class Database:
         if_not_exists: bool = False,
         strict: bool = False,
     ) -> str:
-        """
-        Returns the SQL ``CREATE TABLE`` statement for creating the specified table.
-
-        :param name: Name of table
-        :param columns: Dictionary mapping column names to their types, for example ``{"name": str, "age": int}``
-        :param pk: String name of column to use as a primary key, or a tuple of strings for a compound primary key covering multiple columns
-        :param foreign_keys: List of foreign key definitions for this table
-        :param column_order: List specifying which columns should come first
-        :param not_null: List of columns that should be created as ``NOT NULL``
-        :param defaults: Dictionary specifying default values for columns
-        :param hash_id: Name of column to be used as a primary key containing a hash of the other columns
-        :param hash_id_columns: List of columns to be used when calculating the hash ID for a row
-        :param extracts: List or dictionary of columns to be extracted during inserts, see :ref:`python_api_extracts`
-        :param if_not_exists: Use ``CREATE TABLE IF NOT EXISTS``
-        :param strict: Apply STRICT mode to table
-        """
         if hash_id_columns and (hash_id is None):
             hash_id = "id"
-        foreign_keys = self.resolve_foreign_keys(name, foreign_keys or [])
-        foreign_keys_by_column = {fk.column: fk for fk in foreign_keys}
-        # any extracts will be treated as integer columns with a foreign key
+        resolved_foreign_keys = self.resolve_foreign_keys(name, foreign_keys or [])
+        foreign_keys_by_column = {fk.column: fk for fk in resolved_foreign_keys}
         extracts = resolve_extracts(extracts)
         for extract_column, extract_table in extracts.items():
             if isinstance(extract_column, tuple):
                 assert False
-            # Ensure other table exists
             if not self[extract_table].exists():
                 self.create_table(extract_table, {"id": int, "value": str}, pk="id")
             columns[extract_column] = int
             foreign_keys_by_column[extract_column] = ForeignKey(
                 name, extract_column, extract_table, "id"
             )
-        # Soundness check not_null, and defaults if provided
-        not_null = not_null or set()
-        defaults = defaults or {}
+        resolved_foreign_keys = list(foreign_keys_by_column.values())
+        not_null_v = set(not_null or set())
+        defaults_v = dict(defaults or {})
         assert columns, "Tables must have at least one column"
         assert all(
-            n in columns for n in not_null
+            n in columns for n in not_null_v
         ), "not_null set {} includes items not in columns {}".format(
-            repr(not_null), repr(set(columns.keys()))
+            repr(not_null_v), repr(set(columns.keys()))
         )
         assert all(
-            n in columns for n in defaults
+            n in columns for n in defaults_v
         ), "defaults set {} includes items not in columns {}".format(
-            repr(set(defaults)), repr(set(columns.keys()))
+            repr(set(defaults_v)), repr(set(columns.keys()))
         )
-        column_items = list(columns.items())
-        if column_order is not None:
-
-            def sort_key(p):
-                return column_order.index(p[0]) if p[0] in column_order else 999
-
-            column_items.sort(key=sort_key)
-        if hash_id:
-            column_items.insert(0, (hash_id, str))
-            pk = hash_id
-        # Soundness check foreign_keys point to existing tables
-        for fk in foreign_keys:
+        for fk in resolved_foreign_keys:
             if fk.other_table == name and columns.get(fk.other_column):
                 continue
             if fk.other_column != "rowid" and not any(
@@ -989,68 +862,21 @@ class Database:
                 raise AlterError(
                     "No such column: {}.{}".format(fk.other_table, fk.other_column)
                 )
-
-        column_defs = []
-        # ensure pk is a tuple
-        single_pk = None
-        if isinstance(pk, list) and len(pk) == 1 and isinstance(pk[0], str):
-            pk = pk[0]
-        if isinstance(pk, str):
-            single_pk = pk
-            if pk not in [c[0] for c in column_items]:
-                column_items.insert(0, (pk, int))
-        for column_name, column_type in column_items:
-            column_extras = []
-            if column_name == single_pk:
-                column_extras.append("PRIMARY KEY")
-            if column_name in not_null:
-                column_extras.append("NOT NULL")
-            if column_name in defaults and defaults[column_name] is not None:
-                column_extras.append(
-                    "DEFAULT {}".format(self.quote_default_value(defaults[column_name]))
-                )
-            if column_name in foreign_keys_by_column:
-                column_extras.append(
-                    "REFERENCES {}({})".format(
-                        quote_identifier(
-                            foreign_keys_by_column[column_name].other_table
-                        ),
-                        quote_identifier(
-                            foreign_keys_by_column[column_name].other_column
-                        ),
-                    )
-                )
-            column_type_str = COLUMN_TYPE_MAPPING[column_type]
-            # Special case for strict tables to map FLOAT to REAL
-            # Refs https://github.com/simonw/sqlite-utils/issues/644
-            if strict and column_type_str == "FLOAT":
-                column_type_str = "REAL"
-            column_defs.append(
-                "   {} {column_type}{column_extras}".format(
-                    quote_identifier(column_name),
-                    column_type=column_type_str,
-                    column_extras=(
-                        (" " + " ".join(column_extras)) if column_extras else ""
-                    ),
-                )
-            )
-        extra_pk = ""
-        if single_pk is None and pk and len(pk) > 1:
-            extra_pk = ",\n   PRIMARY KEY ({pks})".format(
-                pks=", ".join([quote_identifier(p) for p in pk])
-            )
-        columns_sql = ",\n".join(column_defs)
-        sql = """CREATE TABLE {if_not_exists}{table} (
-{columns_sql}{extra_pk}
-){strict};
-        """.format(
-            if_not_exists="IF NOT EXISTS " if if_not_exists else "",
-            table=quote_identifier(name),
-            columns_sql=columns_sql,
-            extra_pk=extra_pk,
-            strict=" STRICT" if strict and self.supports_strict else "",
+        return _build_create_table_sql(
+            name,
+            columns,
+            pk=pk,
+            foreign_keys=resolved_foreign_keys,
+            column_order=column_order,
+            not_null=not_null,
+            defaults=defaults,
+            hash_id=hash_id,
+            hash_id_columns=hash_id_columns,
+            if_not_exists=if_not_exists,
+            strict=strict,
+            supports_strict=self.supports_strict,
+            quote_default_value=self.quote_default_value,
         )
-        return sql
 
     def create_table(
         self,
@@ -1938,29 +1764,9 @@ class Table(Queryable):
         tmp_suffix: Optional[str] = None,
         keep_table: Optional[str] = None,
     ) -> List[str]:
-        """
-        Return a list of SQL statements that should be executed in order to apply this transformation.
-
-        :param types: Columns that should have their type changed, for example ``{"weight": float}``
-        :param rename: Columns to rename, for example ``{"headline": "title"}``
-        :param drop: Columns to drop
-        :param pk: New primary key for the table
-        :param not_null: Columns to set as ``NOT NULL``
-        :param defaults: Default values for columns
-        :param drop_foreign_keys: Names of columns that should have their foreign key constraints removed
-        :param add_foreign_keys: List of foreign keys to add to the table
-        :param foreign_keys: List of foreign keys to set for the table, replacing any existing foreign keys
-        :param column_order: List of strings specifying a full or partial column order
-          to use when creating the table
-        :param tmp_suffix: Suffix to use for the temporary table name
-        :param keep_table: If specified, the existing table will be renamed to this and will not be
-          dropped
-        """
         types = types or {}
         rename = rename or {}
         drop = drop or set()
-
-        create_table_foreign_keys: List[ForeignKeyIndicator] = []
 
         if foreign_keys is not None:
             if add_foreign_keys is not None:
@@ -1971,141 +1777,56 @@ class Table(Queryable):
                 raise ValueError(
                     "Cannot specify both foreign_keys and drop_foreign_keys"
                 )
-            create_table_foreign_keys.extend(foreign_keys)
-        else:
-            # Construct foreign_keys from current, plus add_foreign_keys, minus drop_foreign_keys
-            create_table_foreign_keys = []
-            for table, column, other_table, other_column in self.foreign_keys:
-                # Copy over old foreign keys, unless we are dropping them
-                if (drop_foreign_keys is None) or (column not in drop_foreign_keys):
-                    create_table_foreign_keys.append(
-                        ForeignKey(
-                            table,
-                            rename.get(column) or column,
-                            other_table,
-                            other_column,
-                        )
-                    )
-            # Add new foreign keys
-            if add_foreign_keys is not None:
-                for fk in self.db.resolve_foreign_keys(self.name, add_foreign_keys):
-                    create_table_foreign_keys.append(
-                        ForeignKey(
-                            self.name,
-                            rename.get(fk.column) or fk.column,
-                            fk.other_table,
-                            fk.other_column,
-                        )
-                    )
 
-        new_table_name = "{}_new_{}".format(
-            self.name, tmp_suffix or os.urandom(6).hex()
-        )
-        current_column_pairs = list(self.columns_dict.items())
-        new_column_pairs = []
-        copy_from_to = {column: column for column, _ in current_column_pairs}
-        for name, type_ in current_column_pairs:
-            type_ = types.get(name) or type_
-            if name in drop:
-                del [copy_from_to[name]]
-                continue
-            new_name = rename.get(name) or name
-            new_column_pairs.append((new_name, type_))
-            copy_from_to[name] = new_name
-
-        if pk is DEFAULT:
-            pks_renamed = tuple(
-                rename.get(p.name) or p.name for p in self.columns if p.is_pk
-            )
-            if len(pks_renamed) == 1:
-                pk = pks_renamed[0]
-            else:
-                pk = pks_renamed
-
-        # not_null may be a set or dict, need to convert to a set
-        create_table_not_null = {
-            rename.get(c.name) or c.name
+        # Resolve DB state
+        current_columns: List[Tuple[str, Any]] = list(self.columns_dict.items())
+        current_foreign_keys: List[ForeignKey] = list(self.foreign_keys)
+        current_pk_columns: List[str] = [
+            c.name for c in self.columns if c.is_pk
+        ]
+        current_not_null_cols: List[str] = [
+            c.name for c in self.columns if c.notnull
+        ]
+        current_defaults: Dict[str, Any] = {
+            c.name: c.default_value
             for c in self.columns
-            if c.notnull
-            if c.name not in drop
+            if c.default_value is not None
         }
-        if isinstance(not_null, dict):
-            # Remove any columns with a value of False
-            for key, value in not_null.items():
-                # Column may have been renamed
-                key = rename.get(key) or key
-                if value is False and key in create_table_not_null:
-                    create_table_not_null.remove(key)
-                else:
-                    create_table_not_null.add(key)
-        elif isinstance(not_null, set):
-            create_table_not_null.update((rename.get(k) or k) for k in not_null)
-        elif not not_null:
-            pass
-        else:
-            assert False, "not_null must be a dict or a set or None, it was {}".format(
-                repr(not_null)
-            )
-        # defaults=
-        create_table_defaults = {
-            (rename.get(c.name) or c.name): c.default_value
-            for c in self.columns
-            if c.default_value is not None and c.name not in drop
-        }
-        if defaults is not None:
-            create_table_defaults.update(
-                {rename.get(c) or c: v for c, v in defaults.items()}
-            )
 
-        if column_order is not None:
-            column_order = [rename.get(col) or col for col in column_order]
+        # Resolve add_foreign_keys string refs to ForeignKey objects
+        resolved_add_fks: Optional[List[ForeignKey]] = None
+        if add_foreign_keys is not None:
+            resolved_add_fks = list(self.db.resolve_foreign_keys(self.name, add_foreign_keys))
 
-        sqls = []
-        sqls.append(
-            self.db.create_table_sql(
-                new_table_name,
-                dict(new_column_pairs),
-                pk=pk,
-                not_null=create_table_not_null,
-                defaults=create_table_defaults,
-                foreign_keys=create_table_foreign_keys,
-                column_order=column_order,
-                strict=self.strict,
-            ).strip()
+        # Resolve foreign_keys string refs if provided
+        resolved_foreign_keys: Optional[List[ForeignKey]] = None
+        if foreign_keys is not None:
+            resolved_foreign_keys = list(self.db.resolve_foreign_keys(self.name, foreign_keys))
+
+        sqls = _build_transform_sql(
+            self.name,
+            current_columns,
+            current_foreign_keys,
+            current_pk_columns,
+            current_not_null_cols,
+            current_defaults,
+            is_strict=self.strict,
+            types=types,
+            rename=rename,
+            drop=drop,
+            pk=pk,
+            not_null=not_null,
+            defaults=defaults,
+            drop_foreign_keys=drop_foreign_keys,
+            add_foreign_keys=resolved_add_fks,
+            foreign_keys=resolved_foreign_keys,
+            column_order=column_order,
+            tmp_suffix=tmp_suffix,
+            keep_table=keep_table,
+            supports_strict=self.db.supports_strict,
+            quote_default_value=self.db.quote_default_value,
         )
 
-        # Copy across data, respecting any renamed columns
-        new_cols = []
-        old_cols = []
-        for from_, to_ in copy_from_to.items():
-            old_cols.append(from_)
-            new_cols.append(to_)
-        # Ensure rowid is copied too
-        if "rowid" not in new_cols:
-            new_cols.insert(0, "rowid")
-            old_cols.insert(0, "rowid")
-        copy_sql = "INSERT INTO {} ({new_cols})\n   SELECT {old_cols} FROM {};".format(
-            quote_identifier(new_table_name),
-            quote_identifier(self.name),
-            old_cols=", ".join(quote_identifier(col) for col in old_cols),
-            new_cols=", ".join(quote_identifier(col) for col in new_cols),
-        )
-        sqls.append(copy_sql)
-        # Drop (or keep) the old table
-        if keep_table:
-            sqls.append(
-                "ALTER TABLE {} RENAME TO {};".format(
-                    quote_identifier(self.name), quote_identifier(keep_table)
-                )
-            )
-        else:
-            sqls.append("DROP TABLE {};".format(quote_identifier(self.name)))
-        # Rename the new one
-        sqls.append(
-            "ALTER TABLE {} RENAME TO {};".format(
-                quote_identifier(new_table_name), quote_identifier(self.name)
-            )
-        )
         # Re-add existing indexes
         for index in self.indexes:
             if index.origin != "pk":
@@ -2249,30 +1970,10 @@ class Table(Queryable):
         find_unique_name: bool = False,
         analyze: bool = False,
     ):
-        """
-        Create an index on this table.
-
-        :param columns: A single columns or list of columns to index. These can be strings or,
-          to create an index using the column in descending order, ``db.DescIndex(column_name)`` objects.
-        :param index_name: The name to use for the new index. Defaults to the column names joined on ``_``.
-        :param unique: Should the index be marked as unique, forcing unique values?
-        :param if_not_exists: Only create the index if one with that name does not already exist.
-        :param find_unique_name: If ``index_name`` is not provided and the automatically derived name
-          already exists, keep incrementing a suffix number to find an available name.
-        :param analyze: Run ``ANALYZE`` against this index after creating it.
-
-        See :ref:`python_api_create_index`.
-        """
         if index_name is None:
             index_name = "idx_{}_{}".format(
-                self.name.replace(" ", "_"), "_".join(columns)
+                self.name.replace(" ", "_"), "_".join(str(c) for c in columns)
             )
-        columns_sql = []
-        for column in columns:
-            if isinstance(column, DescIndex):
-                columns_sql.append("{} desc".format(quote_identifier(column)))
-            else:
-                columns_sql.append(quote_identifier(column))
 
         suffix = None
         created_index_name = None
@@ -2280,25 +1981,17 @@ class Table(Queryable):
             created_index_name = (
                 "{}_{}".format(index_name, suffix) if suffix else index_name
             )
-            sql = (
-                textwrap.dedent("""
-                CREATE {unique}INDEX {if_not_exists}{index_name}
-                    ON {table_name} ({columns});
-            """)
-                .strip()
-                .format(
-                    index_name=quote_identifier(created_index_name),
-                    table_name=quote_identifier(self.name),
-                    columns=", ".join(columns_sql),
-                    unique="UNIQUE " if unique else "",
-                    if_not_exists="IF NOT EXISTS " if if_not_exists else "",
-                )
+            sql = _build_create_index_sql(
+                self.name,
+                columns,
+                index_name=created_index_name,
+                unique=unique,
+                if_not_exists=if_not_exists,
             )
             try:
                 self.db.execute(sql)
                 break
             except OperationalError as e:
-                # find_unique_name=True - try again if 'index ... already exists'
                 arg = e.args[0]
                 if (
                     find_unique_name
@@ -2726,74 +2419,24 @@ class Table(Queryable):
         where: Optional[str] = None,
         include_rank: bool = False,
     ) -> str:
-        """ "
-        Return SQL string that can be used to execute searches against this table.
-
-        :param columns: Columns to search against
-        :param order_by: Column or SQL expression to sort by
-        :param limit: SQL limit
-        :param offset: SQL offset
-        :param where: Extra SQL fragment for the WHERE clause
-        :param include_rank: Select the search rank column in the final query
-        """
-        # Pick names for table and rank column that don't clash
-        original = "original_" if self.name == "original" else "original"
-        original_quoted = quote_identifier(original)
-        columns_sql = "*"
-        columns_with_prefix_sql = "{}.*".format(original_quoted)
-        if columns:
-            columns_sql = ",\n        ".join(quote_identifier(c) for c in columns)
-            columns_with_prefix_sql = ",\n    ".join(
-                "{}.{}".format(original_quoted, quote_identifier(c)) for c in columns
-            )
         fts_table = self.detect_fts()
         assert fts_table, "Full-text search is not configured for table '{}'".format(
             self.name
         )
-        fts_table_quoted = quote_identifier(fts_table)
         virtual_table_using = self.db.table(fts_table).virtual_table_using
-        sql = textwrap.dedent("""
-        with {original} as (
-            select
-                rowid,
-                {columns}
-            from {dbtable}{where_clause}
-        )
-        select
-            {columns_with_prefix}
-        from
-            {original}
-            join {fts_table} on {original}.rowid = {fts_table}.rowid
-        where
-            {fts_table} match :query
-        order by
-            {order_by}
-        {limit_offset}
-        """).strip()
-        if virtual_table_using == "FTS5":
-            rank_implementation = "{}.rank".format(fts_table_quoted)
-        else:
+        if virtual_table_using != "FTS5":
             self.db.register_fts4_bm25()
-            rank_implementation = "rank_bm25(matchinfo({}, 'pcnalx'))".format(
-                fts_table_quoted
-            )
-        if include_rank:
-            columns_with_prefix_sql += ",\n    " + rank_implementation + " rank"
-        limit_offset = ""
-        if limit is not None:
-            limit_offset += " limit {}".format(limit)
-        if offset is not None:
-            limit_offset += " offset {}".format(offset)
-        return sql.format(
-            dbtable=quote_identifier(self.name),
-            where_clause="\n    where {}".format(where) if where else "",
-            original=original_quoted,
-            columns=columns_sql,
-            columns_with_prefix=columns_with_prefix_sql,
-            fts_table=fts_table_quoted,
-            order_by=order_by or rank_implementation,
-            limit_offset=limit_offset.strip(),
-        ).strip()
+        return _build_fts_search_sql(
+            self.name,
+            columns=columns,
+            order_by=order_by,
+            limit=limit,
+            offset=offset,
+            where=where,
+            include_rank=include_rank,
+            fts_table=fts_table,
+            virtual_table_using=virtual_table_using,
+        )
 
     def search(
         self,
