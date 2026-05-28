@@ -11,6 +11,7 @@ from .utils import (
 )
 import binascii
 from collections import namedtuple
+from dataclasses import dataclass
 from collections.abc import Mapping
 import contextlib
 import datetime
@@ -1512,6 +1513,205 @@ class Queryable:
         return self.db.execute(
             "select sql from sqlite_master where name = ?", (self.name,)
         ).fetchone()[0]
+
+
+@dataclass
+class InsertConfig:
+    """Configuration for InsertPlanner — consolidates 14 threaded params."""
+    all_columns: List[str]
+    pk: Optional[Any] = None
+    hash_id: Optional[str] = None
+    hash_id_columns: Optional[Iterable[str]] = None
+    upsert: bool = False
+    replace: bool = False
+    ignore: bool = False
+    not_null: Optional[Iterable[str]] = None
+    conversions: Optional[Dict[str, str]] = None
+    extracts: Optional[dict] = None
+    list_mode: bool = False
+    table_name: str = ""
+    db: Optional["Database"] = None
+    table: Optional["Table"] = None
+
+
+class InsertPlanner:
+    """SQL generation for insert/upsert/replace/ignore strategies."""
+
+    @staticmethod
+    def build_queries(
+        chunk: list,
+        config: InsertConfig,
+        num_records_processed: int,
+    ) -> List[Tuple[str, list]]:
+        """
+        Given a list ``chunk`` of records and an ``InsertConfig``,
+        return a list of ``(sql, parameters)`` 2-tuples which, when executed
+        in order, perform the desired INSERT / UPSERT / REPLACE operation.
+        """
+        extracts = resolve_extracts(config.extracts)
+        hash_id = config.hash_id
+        if config.hash_id_columns and hash_id is None:
+            hash_id = "id"
+
+        assert config.db is not None, "InsertConfig.db is required"
+
+        # Build a row-list ready for executemany-style flattening
+        values = []
+
+        if config.list_mode:
+            # In list mode, records are already lists of values
+            num_columns = len(config.all_columns)
+            has_extracts = bool(extracts)
+            for record in chunk:
+                # Pad short records with None, truncate long ones
+                record_len = len(record)
+                if record_len < num_columns:
+                    record_values = [jsonify_if_needed(v) for v in record] + [None] * (
+                        num_columns - record_len
+                    )
+                else:
+                    record_values = [jsonify_if_needed(v) for v in record[:num_columns]]
+                # Only process extracts if there are any
+                if has_extracts:
+                    for i, key in enumerate(config.all_columns):
+                        if key in extracts:
+                            record_values[i] = config.db.table(extracts[key]).lookup(
+                                {"value": record_values[i]}
+                            )
+                values.append(record_values)
+        else:
+            # Dict mode: original logic
+            for record in chunk:
+                record_values = []
+                for key in config.all_columns:
+                    value = jsonify_if_needed(
+                        record.get(
+                            key,
+                            (
+                                None
+                                if key != hash_id
+                                else hash_record(record, config.hash_id_columns)
+                            ),
+                        )
+                    )
+                    if key in extracts:
+                        extract_table = extracts[key]
+                        value = config.db.table(extract_table).lookup({"value": value})
+                    record_values.append(value)
+                values.append(record_values)
+
+        # --- Phase boundary: value transformation above, SQL generation below ---
+
+        conversions = config.conversions or {}
+        columns_sql = ", ".join(quote_identifier(c) for c in config.all_columns)
+        placeholder_expr = ", ".join(conversions.get(c, "?") for c in config.all_columns)
+        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
+        flat_params = list(itertools.chain.from_iterable(values))
+        table_quoted = quote_identifier(config.table_name)
+
+        # replace=True means INSERT OR REPLACE INTO
+        if config.replace:
+            sql = (
+                f"INSERT OR REPLACE INTO {table_quoted} "
+                f"({columns_sql}) VALUES {row_placeholders_sql}"
+            )
+            return [(sql, flat_params)]
+
+        # If not an upsert it's an INSERT, maybe with OR IGNORE
+        if not config.upsert:
+            or_ignore = ""
+            if config.ignore:
+                or_ignore = " OR IGNORE"
+            sql = (
+                f"INSERT{or_ignore} INTO {table_quoted} "
+                f"({columns_sql}) VALUES {row_placeholders_sql}"
+            )
+            return [(sql, flat_params)]
+
+        # Everything from here on is for upsert=True
+        pk_cols = [config.pk] if isinstance(config.pk, str) else list(config.pk)
+        non_pk_cols = [c for c in config.all_columns if c not in pk_cols]
+        conflict_sql = ", ".join(quote_identifier(c) for c in pk_cols)
+
+        if config.db.supports_on_conflict and not config.db.use_old_upsert:
+            if non_pk_cols:
+                # DO UPDATE
+                assignments = []
+                for c in non_pk_cols:
+                    c_quoted = quote_identifier(c)
+                    if c in conversions:
+                        assignments.append(
+                            f"{c_quoted} = {conversions[c].replace('?', f'excluded.{c_quoted}')}"
+                        )
+                    else:
+                        assignments.append(f"{c_quoted} = excluded.{c_quoted}")
+                do_clause = "DO UPDATE SET " + ", ".join(assignments)
+            else:
+                # All columns are in the PK – nothing to update.
+                do_clause = "DO NOTHING"
+
+            sql = (
+                f"INSERT INTO {table_quoted} ({columns_sql}) "
+                f"VALUES {row_placeholders_sql} "
+                f"ON CONFLICT({conflict_sql}) {do_clause}"
+            )
+            return [(sql, flat_params)]
+
+        # At this point we need compatibility UPSERT for SQLite < 3.24.0
+        # (INSERT OR IGNORE + second UPDATE stage)
+        queries_and_params = []
+        if isinstance(config.pk, str):
+            pks = [config.pk]
+        else:
+            pks = config.pk
+        if config.table is not None:
+            config.table.last_pk = None
+        for record_values in values:
+            record = dict(zip(config.all_columns, record_values))
+            placeholders = list(pks)
+            # Need to populate not-null columns too, or INSERT OR IGNORE ignores
+            # them since it ignores the resulting integrity errors
+            if config.not_null:
+                placeholders.extend(config.not_null)
+            sql = (
+                "INSERT OR IGNORE INTO {table}({cols}) VALUES({placeholders});".format(
+                    table=table_quoted,
+                    cols=", ".join([quote_identifier(p) for p in placeholders]),
+                    placeholders=", ".join(["?" for p in placeholders]),
+                )
+            )
+            queries_and_params.append(
+                (sql, [record[col] for col in pks] + ["" for _ in (config.not_null or [])])
+            )
+            # UPDATE "book" SET "name" = 'Programming' WHERE "id" = 1001;
+            set_cols = [col for col in config.all_columns if col not in pks]
+            if set_cols:
+                sql2 = "UPDATE {} SET {pairs} WHERE {wheres}".format(
+                    table_quoted,
+                    pairs=", ".join(
+                        "{} = {}".format(
+                            quote_identifier(col), conversions.get(col, "?")
+                        )
+                        for col in set_cols
+                    ),
+                    wheres=" AND ".join(
+                        "{} = ?".format(quote_identifier(pk)) for pk in pks
+                    ),
+                )
+                queries_and_params.append(
+                    (
+                        sql2,
+                        [record[col] for col in set_cols] + [record[pk] for pk in pks],
+                    )
+                )
+            # We can populate .last_pk right here
+            if config.table is not None and num_records_processed == 1:
+                pk_values = tuple(record[pk] for pk in pks)
+                if len(pk_values) == 1:
+                    config.table.last_pk = pk_values[0]
+                else:
+                    config.table.last_pk = pk_values
+        return queries_and_params
 
 
 class Table(Queryable):
@@ -3079,185 +3279,6 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
-    def build_insert_queries_and_params(
-        self,
-        extracts,
-        chunk,
-        all_columns,
-        hash_id,
-        hash_id_columns,
-        upsert,
-        pk,
-        not_null,
-        conversions,
-        num_records_processed,
-        replace,
-        ignore,
-        list_mode=False,
-    ):
-        """
-        Given a list ``chunk`` of records that should be written to *this* table,
-        return a list of ``(sql, parameters)`` 2-tuples which, when executed in
-        order, perform the desired INSERT / UPSERT / REPLACE operation.
-        """
-        if hash_id_columns and hash_id is None:
-            hash_id = "id"
-
-        extracts = resolve_extracts(extracts)
-
-        # Build a row-list ready for executemany-style flattening
-        values = []
-
-        if list_mode:
-            # In list mode, records are already lists of values
-            num_columns = len(all_columns)
-            has_extracts = bool(extracts)
-            for record in chunk:
-                # Pad short records with None, truncate long ones
-                record_len = len(record)
-                if record_len < num_columns:
-                    record_values = [jsonify_if_needed(v) for v in record] + [None] * (
-                        num_columns - record_len
-                    )
-                else:
-                    record_values = [jsonify_if_needed(v) for v in record[:num_columns]]
-                # Only process extracts if there are any
-                if has_extracts:
-                    for i, key in enumerate(all_columns):
-                        if key in extracts:
-                            record_values[i] = self.db.table(extracts[key]).lookup(
-                                {"value": record_values[i]}
-                            )
-                values.append(record_values)
-        else:
-            # Dict mode: original logic
-            for record in chunk:
-                record_values = []
-                for key in all_columns:
-                    value = jsonify_if_needed(
-                        record.get(
-                            key,
-                            (
-                                None
-                                if key != hash_id
-                                else hash_record(record, hash_id_columns)
-                            ),
-                        )
-                    )
-                    if key in extracts:
-                        extract_table = extracts[key]
-                        value = self.db.table(extract_table).lookup({"value": value})
-                    record_values.append(value)
-                values.append(record_values)
-
-        columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
-        placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
-        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
-        flat_params = list(itertools.chain.from_iterable(values))
-
-        # replace=True mean INSERT OR REPLACE INTO
-        if replace:
-            sql = (
-                f"INSERT OR REPLACE INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # If not an upsert it's an INSERT, maybe with OR IGNORE
-        if not upsert:
-            or_ignore = ""
-            if ignore:
-                or_ignore = " OR IGNORE"
-            sql = (
-                f"INSERT{or_ignore} INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # Everything from here on is for upsert=True
-        pk_cols = [pk] if isinstance(pk, str) else list(pk)
-        non_pk_cols = [c for c in all_columns if c not in pk_cols]
-        conflict_sql = ", ".join(quote_identifier(c) for c in pk_cols)
-
-        if self.db.supports_on_conflict and not self.db.use_old_upsert:
-            if non_pk_cols:
-                # DO UPDATE
-                assignments = []
-                for c in non_pk_cols:
-                    c_quoted = quote_identifier(c)
-                    if c in conversions:
-                        assignments.append(
-                            f"{c_quoted} = {conversions[c].replace('?', f'excluded.{c_quoted}')}"
-                        )
-                    else:
-                        assignments.append(f"{c_quoted} = excluded.{c_quoted}")
-                do_clause = "DO UPDATE SET " + ", ".join(assignments)
-            else:
-                # All columns are in the PK – nothing to update.
-                do_clause = "DO NOTHING"
-
-            sql = (
-                f"INSERT INTO {quote_identifier(self.name)} ({columns_sql}) "
-                f"VALUES {row_placeholders_sql} "
-                f"ON CONFLICT({conflict_sql}) {do_clause}"
-            )
-            return [(sql, flat_params)]
-
-        # At this point we need compatibility UPSERT for SQLite < 3.24.0
-        # (INSERT OR IGNORE + second UPDATE stage)
-        queries_and_params = []
-        if isinstance(pk, str):
-            pks = [pk]
-        else:
-            pks = pk
-        self.last_pk = None
-        for record_values in values:
-            record = dict(zip(all_columns, record_values))
-            placeholders = list(pks)
-            # Need to populate not-null columns too, or INSERT OR IGNORE ignores
-            # them since it ignores the resulting integrity errors
-            if not_null:
-                placeholders.extend(not_null)
-            sql = (
-                "INSERT OR IGNORE INTO {table}({cols}) VALUES({placeholders});".format(
-                    table=quote_identifier(self.name),
-                    cols=", ".join([quote_identifier(p) for p in placeholders]),
-                    placeholders=", ".join(["?" for p in placeholders]),
-                )
-            )
-            queries_and_params.append(
-                (sql, [record[col] for col in pks] + ["" for _ in (not_null or [])])
-            )
-            # UPDATE "book" SET "name" = 'Programming' WHERE "id" = 1001;
-            set_cols = [col for col in all_columns if col not in pks]
-            if set_cols:
-                sql2 = "UPDATE {} SET {pairs} WHERE {wheres}".format(
-                    quote_identifier(self.name),
-                    pairs=", ".join(
-                        "{} = {}".format(
-                            quote_identifier(col), conversions.get(col, "?")
-                        )
-                        for col in set_cols
-                    ),
-                    wheres=" AND ".join(
-                        "{} = ?".format(quote_identifier(pk)) for pk in pks
-                    ),
-                )
-                queries_and_params.append(
-                    (
-                        sql2,
-                        [record[col] for col in set_cols] + [record[pk] for pk in pks],
-                    )
-                )
-            # We can populate .last_pk right here
-            if num_records_processed == 1:
-                pk_values = tuple(record[pk] for pk in pks)
-                if len(pk_values) == 1:
-                    self.last_pk = pk_values[0]
-                else:
-                    self.last_pk = pk_values
-        return queries_and_params
-
     def insert_chunk(
         self,
         alter,
@@ -3275,20 +3296,24 @@ class Table(Queryable):
         ignore,
         list_mode=False,
     ) -> Optional[sqlite3.Cursor]:
-        queries_and_params = self.build_insert_queries_and_params(
-            extracts,
-            chunk,
-            all_columns,
-            hash_id,
-            hash_id_columns,
-            upsert,
-            pk,
-            not_null,
-            conversions,
-            num_records_processed,
-            replace,
-            ignore,
-            list_mode,
+        config = InsertConfig(
+            all_columns=all_columns,
+            pk=pk,
+            hash_id=hash_id,
+            hash_id_columns=hash_id_columns,
+            upsert=upsert,
+            replace=replace,
+            ignore=ignore,
+            not_null=not_null,
+            conversions=conversions,
+            extracts=extracts,
+            list_mode=list_mode,
+            table_name=self.name,
+            db=self.db,
+            table=self,
+        )
+        queries_and_params = InsertPlanner.build_queries(
+            chunk, config, num_records_processed,
         )
         result = None
         with self.db.conn:
