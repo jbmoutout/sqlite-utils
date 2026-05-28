@@ -8,12 +8,6 @@ create table Gosh2 (c1 text, c2 text, c3 text);
 """
 
 
-def pytest_configure(config):
-    import sys
-
-    sys._called_from_test = True  # type: ignore[attr-defined]
-
-
 @pytest.fixture(autouse=True)
 def close_all_databases():
     """Automatically close all Database objects created during a test."""

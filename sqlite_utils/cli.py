@@ -14,7 +14,10 @@ from sqlite_utils.db import (
     NoTable,
     quote_identifier,
 )
-from sqlite_utils.plugins import pm, get_plugins
+from sqlite_utils.plugins import PluginCommandRegistrar, get_plugins
+from sqlite_utils.ports import CommandRegistrar as _CommandRegistrar
+
+_command_registrar: _CommandRegistrar = PluginCommandRegistrar()
 from sqlite_utils.utils import maximize_csv_field_size_limit
 from sqlite_utils import recipes
 import textwrap
@@ -3258,7 +3261,7 @@ def plugins_list():
     click.echo(json.dumps(get_plugins(), indent=2))
 
 
-pm.hook.register_commands(cli=cli)
+_command_registrar.register_commands(cli=cli)
 
 
 def _render_common(title, values):

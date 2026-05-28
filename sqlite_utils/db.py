@@ -41,7 +41,7 @@ from typing import (
     Tuple,
 )
 import uuid
-from sqlite_utils.plugins import pm
+from sqlite_utils.ports import ConnectionPreparer
 
 try:
     iterdump = importlib.import_module("sqlite_dump").iterdump
@@ -350,6 +350,7 @@ class Database:
         execute_plugins: bool = True,
         use_old_upsert: bool = False,
         strict: bool = False,
+        connection_preparer: Optional[ConnectionPreparer] = None,
     ):
         self.memory_name = None
         self.memory = False
@@ -387,8 +388,12 @@ class Database:
             self.execute("PRAGMA recursive_triggers=on;")
         self._registered_functions: set = set()
         self.use_counts_table = use_counts_table
-        if execute_plugins:
-            pm.hook.prepare_connection(conn=self.conn)
+        if connection_preparer is None:
+            from sqlite_utils.plugins import default_connection_preparer
+
+            connection_preparer = default_connection_preparer(execute_plugins)
+        self._connection_preparer = connection_preparer
+        self._connection_preparer.prepare_connection(conn=self.conn)
         self.strict = strict
 
     def __enter__(self) -> "Database":
