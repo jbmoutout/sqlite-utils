@@ -1531,6 +1531,7 @@ class InsertConfig:
     list_mode: bool = False
     table_name: str = ""
     db: Optional["Database"] = None
+    table: Optional["Table"] = None
 
 
 class InsertPlanner:
@@ -1599,6 +1600,8 @@ class InsertPlanner:
                     record_values.append(value)
                 values.append(record_values)
 
+        # --- Phase boundary: value transformation above, SQL generation below ---
+
         conversions = config.conversions or {}
         columns_sql = ", ".join(quote_identifier(c) for c in config.all_columns)
         placeholder_expr = ", ".join(conversions.get(c, "?") for c in config.all_columns)
@@ -1661,6 +1664,8 @@ class InsertPlanner:
             pks = [config.pk]
         else:
             pks = config.pk
+        if config.table is not None:
+            config.table.last_pk = None
         for record_values in values:
             record = dict(zip(config.all_columns, record_values))
             placeholders = list(pks)
@@ -1699,6 +1704,13 @@ class InsertPlanner:
                         [record[col] for col in set_cols] + [record[pk] for pk in pks],
                     )
                 )
+            # We can populate .last_pk right here
+            if config.table is not None and num_records_processed == 1:
+                pk_values = tuple(record[pk] for pk in pks)
+                if len(pk_values) == 1:
+                    config.table.last_pk = pk_values[0]
+                else:
+                    config.table.last_pk = pk_values
         return queries_and_params
 
 
@@ -3267,40 +3279,6 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
-    def build_insert_queries_and_params(
-        self,
-        extracts,
-        chunk,
-        all_columns,
-        hash_id,
-        hash_id_columns,
-        upsert,
-        pk,
-        not_null,
-        conversions,
-        num_records_processed,
-        replace,
-        ignore,
-        list_mode=False,
-    ):
-        """Deprecated — delegates to InsertPlanner.build_queries."""
-        config = InsertConfig(
-            all_columns=all_columns,
-            pk=pk,
-            hash_id=hash_id,
-            hash_id_columns=hash_id_columns,
-            upsert=upsert,
-            replace=replace,
-            ignore=ignore,
-            not_null=not_null,
-            conversions=conversions,
-            extracts=extracts,
-            list_mode=list_mode,
-            table_name=self.name,
-            db=self.db,
-        )
-        return InsertPlanner.build_queries(chunk, config, num_records_processed)
-
     def insert_chunk(
         self,
         alter,
@@ -3332,6 +3310,7 @@ class Table(Queryable):
             list_mode=list_mode,
             table_name=self.name,
             db=self.db,
+            table=self,
         )
         queries_and_params = InsertPlanner.build_queries(
             chunk, config, num_records_processed,
