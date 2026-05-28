@@ -27,6 +27,7 @@ import pdb
 import sys
 import csv as csv_std
 import tabulate
+from .column_types import TypeTracker
 from .utils import (
     OperationalError,
     _compile_code,
@@ -39,7 +40,6 @@ from .utils import (
     progressbar,
     rows_from_file,
     Format,
-    TypeTracker,
 )
 
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])

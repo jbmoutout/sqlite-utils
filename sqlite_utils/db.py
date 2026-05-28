@@ -1,11 +1,14 @@
+from .column_types import (
+    COLUMN_TYPE_MAPPING,
+    suggest_column_types,
+    types_for_column_types,
+    column_affinity,
+)
 from .utils import (
     chunks,
     hash_record,
     sqlite3,
     OperationalError,
-    suggest_column_types,
-    types_for_column_types,
-    column_affinity,
     progressbar,
     find_spatialite,
 )
@@ -81,19 +84,6 @@ def quote_identifier(identifier: str) -> str:
     Double quotes inside the identifier are escaped by doubling them.
     """
     return '"{}"'.format(identifier.replace('"', '""'))
-
-
-pd: Any = None
-try:
-    pd = importlib.import_module("pandas")
-except ImportError:
-    pd = None
-
-np: Any = None
-try:
-    np = importlib.import_module("numpy")
-except ImportError:
-    np = None
 
 Column = namedtuple(
     "Column", ("cid", "name", "type", "notnull", "default_value", "is_pk")
@@ -196,64 +186,7 @@ DEFAULT = Default()
 Tracer = Callable[[str, Optional[Union[Sequence[Any], Dict[str, Any]]]], None]
 
 
-COLUMN_TYPE_MAPPING: Dict[Any, str] = {
-    float: "REAL",
-    int: "INTEGER",
-    bool: "INTEGER",
-    str: "TEXT",
-    dict: "TEXT",
-    tuple: "TEXT",
-    list: "TEXT",
-    bytes.__class__: "BLOB",
-    bytes: "BLOB",
-    memoryview: "BLOB",
-    datetime.datetime: "TEXT",
-    datetime.date: "TEXT",
-    datetime.time: "TEXT",
-    datetime.timedelta: "TEXT",
-    decimal.Decimal: "REAL",
-    None.__class__: "TEXT",
-    uuid.UUID: "TEXT",
-    # SQLite explicit types
-    "TEXT": "TEXT",
-    "INTEGER": "INTEGER",
-    "FLOAT": "FLOAT",
-    "REAL": "REAL",
-    "BLOB": "BLOB",
-    "text": "TEXT",
-    "str": "TEXT",
-    "integer": "INTEGER",
-    "int": "INTEGER",
-    "float": "REAL",
-    "real": "REAL",
-    "blob": "BLOB",
-    "bytes": "BLOB",
-}
-# If numpy is available, add more types
-if np:
-    try:
-        COLUMN_TYPE_MAPPING.update(
-            {
-                np.int8: "INTEGER",
-                np.int16: "INTEGER",
-                np.int32: "INTEGER",
-                np.int64: "INTEGER",
-                np.uint8: "INTEGER",
-                np.uint16: "INTEGER",
-                np.uint32: "INTEGER",
-                np.uint64: "INTEGER",
-                np.float16: "REAL",
-                np.float32: "REAL",
-                np.float64: "REAL",
-            }
-        )
-    except AttributeError:
-        # https://github.com/simonw/sqlite-utils/issues/632
-        pass
 
-# If pandas is available, add more types
-if pd:
-    COLUMN_TYPE_MAPPING.update({pd.Timestamp: "TEXT"})  # type: ignore
 
 
 class AlterError(Exception):

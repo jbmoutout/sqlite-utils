@@ -1,4 +1,4 @@
-from .utils import suggest_column_types
+from .column_types import suggest_column_types
 from .hookspecs import hookimpl
 from .hookspecs import hookspec
 from .db import Database
