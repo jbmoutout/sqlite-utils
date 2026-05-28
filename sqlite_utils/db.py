@@ -3079,6 +3079,7 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
+    # DEPRECATED — kept for one release. Use InsertPipeline instead.
     def build_insert_queries_and_params(
         self,
         extracts,
@@ -3258,6 +3259,7 @@ class Table(Queryable):
                     self.last_pk = pk_values
         return queries_and_params
 
+    # DEPRECATED — kept for one release. Use InsertPipeline instead.
     def insert_chunk(
         self,
         alter,
