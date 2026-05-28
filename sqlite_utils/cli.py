@@ -39,9 +39,7 @@ from .utils import (
     progressbar,
     rows_from_file,
     Format,
-    TypeTracker,
 )
-
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
 
 
@@ -1064,10 +1062,9 @@ def insert_upsert_implementation(
                 )
             else:
                 docs = (dict(zip(headers, row)) for row in reader)
-            # detect_types is now the default, unless --no-detect-types is passed
+            # detect_types is now handled internally by the pipeline
             if not no_detect_types:
-                tracker = TypeTracker()
-                docs = tracker.wrap(docs)
+                tracker = True
         elif lines:
             docs = ({"line": line.strip()} for line in decoded)
         elif text:
@@ -1148,10 +1145,25 @@ def insert_upsert_implementation(
                     db.conn.cursor().executemany(bulk_sql, doc_chunk)
             return
 
+        from .pipeline import IngestConfig, InsertPipeline
+
+        config = IngestConfig(
+            pk=pk,
+            batch_size=batch_size,
+            alter=alter,
+            upsert=upsert,
+            ignore=extra_kwargs.get("ignore", False),
+            replace=extra_kwargs.get("replace", False),
+            truncate=extra_kwargs.get("truncate", False),
+            analyze=extra_kwargs.get("analyze", False),
+            strict=extra_kwargs.get("strict", False),
+            not_null=extra_kwargs.get("not_null"),
+            defaults=extra_kwargs.get("defaults"),
+            detect_types=tracker is not None,
+        )
         try:
-            db.table(table).insert_all(
-                docs, pk=pk, batch_size=batch_size, alter=alter, **extra_kwargs
-            )
+            pipeline = InsertPipeline(config)
+            pipeline.ingest(db[table], docs)
         except Exception as e:
             if (
                 isinstance(e, OperationalError)
@@ -1175,8 +1187,6 @@ def insert_upsert_implementation(
                 )
             else:
                 raise
-        if tracker is not None:
-            db.table(table).transform(types=tracker.types)
 
         # Clean up open file-like objects
         if sniff_buffer:
@@ -2024,16 +2034,13 @@ def memory(
             should_close_fp = True
         try:
             rows, format_used = rows_from_file(fp, format=format, encoding=encoding)
-            tracker = None
-            if format_used in (Format.CSV, Format.TSV) and not no_detect_types:
-                tracker = TypeTracker()
-                rows = tracker.wrap(rows)
+            detect_types = format_used in (Format.CSV, Format.TSV) and not no_detect_types
             if flatten:
                 rows = (_flatten(row) for row in rows)
 
-            db.table(file_table).insert_all(rows, alter=True)
-            if tracker is not None:
-                db.table(file_table).transform(types=tracker.types)
+            from .pipeline import IngestConfig, InsertPipeline
+            config = IngestConfig(alter=True, detect_types=detect_types)
+            InsertPipeline(config).ingest(db[file_table], rows)
             # Add convenient t / t1 / t2 views
             view_names = ["t{}".format(i + 1)]
             if i == 0:

@@ -3079,6 +3079,7 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
+    # DEPRECATED — kept for one release. Use InsertPipeline instead.
     def build_insert_queries_and_params(
         self,
         extracts,
@@ -3258,6 +3259,7 @@ class Table(Queryable):
                     self.last_pk = pk_values
         return queries_and_params
 
+    # DEPRECATED — kept for one release. Use InsertPipeline instead.
     def insert_chunk(
         self,
         alter,
@@ -3473,177 +3475,36 @@ class Table(Queryable):
         assert not (
             ignore and replace
         ), "Use either ignore=True or replace=True, not both"
-        all_columns = []
-        first = True
-        num_records_processed = 0
 
-        # Detect if we're using list-based iteration or dict-based iteration
-        list_mode = False
-        column_names: List[str] = []
-
-        # Fix up any records with square braces in the column names (only for dict mode)
-        # We'll handle this differently for list mode
-        records_iter = iter(records)
-
-        # Peek at first record to determine mode:
-        try:
-            first_record = next(records_iter)
-        except StopIteration:
-            return self  # It was an empty list
-
-        # Check if this is list mode or dict mode
-        if isinstance(first_record, (list, tuple)):
-            # List/tuple mode: first record should be column names
-            list_mode = True
-            if not all(isinstance(col, str) for col in first_record):
-                raise ValueError(
-                    "When using list-based iteration, the first yielded value must be a list of column name strings"
-                )
-            column_names = cast(List[str], list(first_record))
-            all_columns = column_names
-            num_columns = len(column_names)
-            # Get the actual first data record
-            try:
-                first_record = next(records_iter)
-            except StopIteration:
-                return self  # Only headers, no data
-            if not isinstance(first_record, (list, tuple)):
-                raise ValueError(
-                    "After column names list, all subsequent records must also be lists"
-                )
-        else:
-            # Dict mode: traditional behavior
-            records_iter = itertools.chain([first_record], records_iter)
-            try:
-                first_record = next(records_iter)
-            except StopIteration:
-                return self
-            first_record = cast(Dict[str, Any], first_record)
-            num_columns = len(first_record.keys())
-
-        assert (
-            num_columns <= SQLITE_MAX_VARS
-        ), "Rows can have a maximum of {} columns".format(SQLITE_MAX_VARS)
-        batch_size = max(1, min(batch_size, SQLITE_MAX_VARS // num_columns))
         self.last_rowid = None
         self.last_pk = None
-        if truncate and self.exists():
-            self.db.execute("DELETE FROM {};".format(quote_identifier(self.name)))
-        result = None
-        for chunk in chunks(itertools.chain([first_record], records_iter), batch_size):
-            chunk = list(chunk)
-            num_records_processed += len(chunk)
-            if first:
-                if not self.exists():
-                    # Use the first batch to derive the table names
-                    if list_mode:
-                        # Convert list records to dicts for type detection
-                        chunk_as_dicts = [dict(zip(column_names, row)) for row in chunk]
-                        column_types = suggest_column_types(chunk_as_dicts)
-                    else:
-                        dict_chunk = cast(List[Dict[str, Any]], chunk)
-                        column_types = suggest_column_types(dict_chunk)
-                    if extracts:
-                        for col in extracts:
-                            if col in column_types:
-                                column_types[col] = (
-                                    int  # This will be an integer foreign key
-                                )
-                    column_types.update(columns or {})
-                    self.create(
-                        column_types,
-                        pk,
-                        foreign_keys,
-                        column_order=column_order,
-                        not_null=not_null,
-                        defaults=defaults,
-                        hash_id=hash_id,
-                        hash_id_columns=hash_id_columns,
-                        extracts=extracts,
-                        strict=strict,
-                    )
-                if list_mode:
-                    # In list mode, columns are already known
-                    all_columns = list(column_names)
-                    if hash_id:
-                        all_columns.insert(0, hash_id)
-                else:
-                    all_columns_set: Set[str] = set()
-                    for record in cast(List[Dict[str, Any]], chunk):
-                        all_columns_set.update(record.keys())
-                    all_columns = list(sorted(all_columns_set))
-                    if hash_id:
-                        all_columns.insert(0, hash_id)
-            else:
-                if not list_mode:
-                    for record in cast(List[Dict[str, Any]], chunk):
-                        all_columns += [
-                            column for column in record if column not in all_columns
-                        ]
 
-            first = False
+        from .pipeline import IngestConfig, InsertPipeline
 
-            result = self.insert_chunk(
-                alter,
-                extracts,
-                chunk,
-                all_columns,
-                hash_id,
-                hash_id_columns,
-                upsert,
-                pk,
-                not_null,
-                conversions,
-                num_records_processed,
-                replace,
-                ignore,
-                list_mode,
-            )
-
-        # If we only handled a single row populate self.last_pk
-        if num_records_processed == 1:
-            # For an insert we need to use result.lastrowid
-            if not upsert and result is not None:
-                self.last_rowid = result.lastrowid
-                if (hash_id or pk) and self.last_rowid:
-                    # Set self.last_pk to the pk(s) for that rowid
-                    row = list(self.rows_where("rowid = ?", [self.last_rowid]))[0]
-                    if hash_id:
-                        self.last_pk = row[hash_id]
-                    elif isinstance(pk, str):
-                        self.last_pk = row[pk]
-                    else:
-                        self.last_pk = tuple(row[p] for p in pk)
-                else:
-                    self.last_pk = self.last_rowid
-            else:
-                # For an upsert use first_record from earlier
-                if list_mode:
-                    # In list mode, look up pk value by column index
-                    first_record_list = cast(Sequence[Any], first_record)
-                    if hash_id:
-                        # hash_id not supported in list mode for last_pk
-                        pass
-                    elif isinstance(pk, str):
-                        pk_index = column_names.index(pk)
-                        self.last_pk = first_record_list[pk_index]
-                    else:
-                        self.last_pk = tuple(
-                            first_record_list[column_names.index(p)] for p in pk
-                        )
-                else:
-                    first_record_dict = cast(Dict[str, Any], first_record)
-                    if hash_id:
-                        self.last_pk = hash_record(first_record_dict, hash_id_columns)
-                    else:
-                        self.last_pk = (
-                            first_record_dict[pk]
-                            if isinstance(pk, str)
-                            else tuple(first_record_dict[p] for p in pk)
-                        )
-
-        if analyze:
-            self.analyze()
+        config = IngestConfig(
+            pk=pk,
+            batch_size=batch_size,
+            hash_id=hash_id,
+            hash_id_columns=hash_id_columns,
+            alter=alter,
+            upsert=upsert,
+            ignore=ignore,
+            replace=replace,
+            truncate=truncate,
+            not_null=not_null,
+            defaults=defaults,
+            extracts=extracts,
+            conversions=conversions,
+            columns=columns,
+            foreign_keys=foreign_keys,
+            column_order=column_order,
+            strict=strict,
+            analyze=analyze,
+        )
+        pipeline = InsertPipeline(config)
+        pipeline.ingest(self, records)
+        self.last_rowid = pipeline.last_rowid
+        self.last_pk = pipeline.last_pk
 
         return self
 
