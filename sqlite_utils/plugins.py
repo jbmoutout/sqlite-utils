@@ -1,15 +1,40 @@
 from typing import Dict, List, Union
 
+import click
 import pluggy
-import sys
+import sqlite3
 from . import hookspecs
+from .ports import ConnectionPreparer, CommandRegistrar
 
 pm: pluggy.PluginManager = pluggy.PluginManager("sqlite_utils")
 pm.add_hookspecs(hookspecs)
 
-if not getattr(sys, "_called_from_test", False):
-    # Only load plugins if not running tests
-    pm.load_setuptools_entrypoints("sqlite_utils")
+
+class PluginConnectionPreparer:
+    """Production adapter: delegates ``prepare_connection`` to registered plugins."""
+
+    def prepare_connection(self, conn: sqlite3.Connection) -> None:
+        pm.hook.prepare_connection(conn=conn)
+
+
+class NoopConnectionPreparer:
+    """Test/no-op adapter: does nothing when preparing a connection."""
+
+    def prepare_connection(self, conn: sqlite3.Connection) -> None:
+        pass
+
+
+class PluginCommandRegistrar:
+    """Production adapter: delegates ``register_commands`` to registered plugins."""
+
+    def register_commands(self, cli: click.Group) -> None:
+        pm.hook.register_commands(cli=cli)
+
+
+def default_connection_preparer(execute_plugins: bool) -> ConnectionPreparer:
+    if execute_plugins:
+        return PluginConnectionPreparer()
+    return NoopConnectionPreparer()
 
 
 def get_plugins() -> List[Dict[str, Union[str, List[str]]]]:
