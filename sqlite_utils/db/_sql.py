@@ -1,5 +1,6 @@
 import datetime
 import decimal
+import itertools
 import os
 import textwrap
 import uuid
@@ -470,3 +471,64 @@ def transform_sql(
     )
 
     return sqls
+
+
+def build_insert_sql(
+    table_name: str,
+    all_columns: List[str],
+    values: List[List[Any]],
+    conversions: Dict[str, str],
+    pk: Any,
+    replace: bool = False,
+    ignore: bool = False,
+    upsert: bool = False,
+    supports_on_conflict: bool = True,
+    use_old_upsert: bool = False,
+) -> Optional[List[Tuple[str, List[Any]]]]:
+    columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
+    placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
+    row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
+    flat_params = list(itertools.chain.from_iterable(values))
+
+    if replace:
+        sql = (
+            f"INSERT OR REPLACE INTO {quote_identifier(table_name)} "
+            f"({columns_sql}) VALUES {row_placeholders_sql}"
+        )
+        return [(sql, flat_params)]
+
+    if not upsert:
+        or_ignore = " OR IGNORE" if ignore else ""
+        sql = (
+            f"INSERT{or_ignore} INTO {quote_identifier(table_name)} "
+            f"({columns_sql}) VALUES {row_placeholders_sql}"
+        )
+        return [(sql, flat_params)]
+
+    pk_cols = [pk] if isinstance(pk, str) else list(pk)
+    non_pk_cols = [c for c in all_columns if c not in pk_cols]
+    conflict_sql = ", ".join(quote_identifier(c) for c in pk_cols)
+
+    if supports_on_conflict and not use_old_upsert:
+        if non_pk_cols:
+            assignments = []
+            for c in non_pk_cols:
+                c_quoted = quote_identifier(c)
+                if c in conversions:
+                    assignments.append(
+                        f"{c_quoted} = {conversions[c].replace('?', f'excluded.{c_quoted}')}"
+                    )
+                else:
+                    assignments.append(f"{c_quoted} = excluded.{c_quoted}")
+            do_clause = "DO UPDATE SET " + ", ".join(assignments)
+        else:
+            do_clause = "DO NOTHING"
+
+        sql = (
+            f"INSERT INTO {quote_identifier(table_name)} ({columns_sql}) "
+            f"VALUES {row_placeholders_sql} "
+            f"ON CONFLICT({conflict_sql}) {do_clause}"
+        )
+        return [(sql, flat_params)]
+
+    return None

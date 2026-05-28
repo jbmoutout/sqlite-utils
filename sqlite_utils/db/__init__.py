@@ -1,4 +1,4 @@
-from .utils import (
+from sqlite_utils.utils import (
     chunks,
     hash_record,
     sqlite3,
@@ -9,7 +9,7 @@ from .utils import (
     progressbar,
     find_spatialite,
 )
-from sqlite_utils.core.sql import (
+from ._sql import (
     COLUMN_TYPE_MAPPING,
     DEFAULT,
     ForeignKey,
@@ -27,6 +27,7 @@ from sqlite_utils.core.sql import (
     create_index_sql as _build_create_index_sql,
     fts_search_sql as _build_fts_search_sql,
     transform_sql as _build_transform_sql,
+    build_insert_sql as _build_insert_sql,
 )
 import binascii
 from collections import namedtuple
@@ -2738,11 +2739,6 @@ class Table(Queryable):
         ignore,
         list_mode=False,
     ):
-        """
-        Given a list ``chunk`` of records that should be written to *this* table,
-        return a list of ``(sql, parameters)`` 2-tuples which, when executed in
-        order, perform the desired INSERT / UPSERT / REPLACE operation.
-        """
         if hash_id_columns and hash_id is None:
             hash_id = "id"
 
@@ -2752,11 +2748,9 @@ class Table(Queryable):
         values = []
 
         if list_mode:
-            # In list mode, records are already lists of values
             num_columns = len(all_columns)
             has_extracts = bool(extracts)
             for record in chunk:
-                # Pad short records with None, truncate long ones
                 record_len = len(record)
                 if record_len < num_columns:
                     record_values = [jsonify_if_needed(v) for v in record] + [None] * (
@@ -2764,7 +2758,6 @@ class Table(Queryable):
                     )
                 else:
                     record_values = [jsonify_if_needed(v) for v in record[:num_columns]]
-                # Only process extracts if there are any
                 if has_extracts:
                     for i, key in enumerate(all_columns):
                         if key in extracts:
@@ -2773,7 +2766,6 @@ class Table(Queryable):
                             )
                 values.append(record_values)
         else:
-            # Dict mode: original logic
             for record in chunk:
                 record_values = []
                 for key in all_columns:
@@ -2793,61 +2785,22 @@ class Table(Queryable):
                     record_values.append(value)
                 values.append(record_values)
 
-        columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
-        placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
-        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
-        flat_params = list(itertools.chain.from_iterable(values))
+        result = _build_insert_sql(
+            self.name,
+            all_columns,
+            values,
+            conversions,
+            pk,
+            replace=replace,
+            ignore=ignore,
+            upsert=upsert,
+            supports_on_conflict=self.db.supports_on_conflict,
+            use_old_upsert=self.db.use_old_upsert,
+        )
+        if result is not None:
+            return result
 
-        # replace=True mean INSERT OR REPLACE INTO
-        if replace:
-            sql = (
-                f"INSERT OR REPLACE INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # If not an upsert it's an INSERT, maybe with OR IGNORE
-        if not upsert:
-            or_ignore = ""
-            if ignore:
-                or_ignore = " OR IGNORE"
-            sql = (
-                f"INSERT{or_ignore} INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # Everything from here on is for upsert=True
-        pk_cols = [pk] if isinstance(pk, str) else list(pk)
-        non_pk_cols = [c for c in all_columns if c not in pk_cols]
-        conflict_sql = ", ".join(quote_identifier(c) for c in pk_cols)
-
-        if self.db.supports_on_conflict and not self.db.use_old_upsert:
-            if non_pk_cols:
-                # DO UPDATE
-                assignments = []
-                for c in non_pk_cols:
-                    c_quoted = quote_identifier(c)
-                    if c in conversions:
-                        assignments.append(
-                            f"{c_quoted} = {conversions[c].replace('?', f'excluded.{c_quoted}')}"
-                        )
-                    else:
-                        assignments.append(f"{c_quoted} = excluded.{c_quoted}")
-                do_clause = "DO UPDATE SET " + ", ".join(assignments)
-            else:
-                # All columns are in the PK – nothing to update.
-                do_clause = "DO NOTHING"
-
-            sql = (
-                f"INSERT INTO {quote_identifier(self.name)} ({columns_sql}) "
-                f"VALUES {row_placeholders_sql} "
-                f"ON CONFLICT({conflict_sql}) {do_clause}"
-            )
-            return [(sql, flat_params)]
-
-        # At this point we need compatibility UPSERT for SQLite < 3.24.0
-        # (INSERT OR IGNORE + second UPDATE stage)
+        # Old-format compatibility UPSERT for SQLite < 3.24.0
         queries_and_params = []
         if isinstance(pk, str):
             pks = [pk]
@@ -2857,8 +2810,6 @@ class Table(Queryable):
         for record_values in values:
             record = dict(zip(all_columns, record_values))
             placeholders = list(pks)
-            # Need to populate not-null columns too, or INSERT OR IGNORE ignores
-            # them since it ignores the resulting integrity errors
             if not_null:
                 placeholders.extend(not_null)
             sql = (
@@ -2871,7 +2822,6 @@ class Table(Queryable):
             queries_and_params.append(
                 (sql, [record[col] for col in pks] + ["" for _ in (not_null or [])])
             )
-            # UPDATE "book" SET "name" = 'Programming' WHERE "id" = 1001;
             set_cols = [col for col in all_columns if col not in pks]
             if set_cols:
                 sql2 = "UPDATE {} SET {pairs} WHERE {wheres}".format(
@@ -2892,7 +2842,6 @@ class Table(Queryable):
                         [record[col] for col in set_cols] + [record[pk] for pk in pks],
                     )
                 )
-            # We can populate .last_pk right here
             if num_records_processed == 1:
                 pk_values = tuple(record[pk] for pk in pks)
                 if len(pk_values) == 1:
