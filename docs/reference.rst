@@ -39,7 +39,7 @@ sqlite_utils.db.Table
     :members:
     :undoc-members:
     :show-inheritance:
-    :exclude-members: guess_foreign_column, value_or_default, build_insert_queries_and_params, insert_chunk, add_missing_columns
+    :exclude-members: guess_foreign_column, value_or_default, add_missing_columns
 
 .. _reference_db_view:
 
