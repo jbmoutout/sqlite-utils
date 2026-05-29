@@ -33,13 +33,13 @@ def test_extracts(fresh_db, kwargs, expected_table, use_table_factory):
         'CREATE TABLE "{}" (\n   "id" INTEGER PRIMARY KEY,\n   "value" TEXT\n)'.format(
             expected_table
         )
-        == fresh_db[expected_table].schema
+        == fresh_db[expected_table].ddl
     )
     assert (
         'CREATE TABLE "Trees" (\n   "id" INTEGER,\n   "species_id" INTEGER REFERENCES "{}"("id")\n)'.format(
             expected_table
         )
-        == fresh_db["Trees"].schema
+        == fresh_db["Trees"].ddl
     )
     # Should have a foreign key reference
     assert len(fresh_db["Trees"].foreign_keys) == 1

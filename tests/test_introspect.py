@@ -95,11 +95,11 @@ def test_columns(existing_db):
 
 
 def test_table_schema(existing_db):
-    assert existing_db["foo"].schema == "CREATE TABLE foo (text TEXT)"
+    assert existing_db["foo"].ddl == "CREATE TABLE foo (text TEXT)"
 
 
 def test_database_schema(existing_db):
-    assert existing_db.schema == "CREATE TABLE foo (text TEXT);"
+    assert existing_db.ddl == "CREATE TABLE foo (text TEXT);"
 
 
 def test_table_repr(fresh_db):

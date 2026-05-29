@@ -232,7 +232,7 @@ def tables(
                 else:
                     row.append(cols)
             if schema:
-                row.append(method(name).schema)
+                row.append(method(name).ddl)
             yield row
 
     if table or fmt:
@@ -2058,7 +2058,7 @@ def memory(
         return
 
     if schema:
-        click.echo(db.schema)
+        click.echo(db.ddl)
         return
 
     if save:
@@ -2486,9 +2486,9 @@ def schema(
     _load_extensions(db, load_extension)
     if tables:
         for table in tables:
-            click.echo(db[table].schema)
+            click.echo(db[table].ddl)
     else:
-        click.echo(db.schema)
+        click.echo(db.ddl)
 
 
 @cli.command()

@@ -383,8 +383,8 @@ def test_enable_fts_replace(kwargs):
     db["books"].enable_fts(["title", "author"])
     assert not db["books"].triggers
     assert db["books_fts"].columns_dict.keys() == {"title", "author"}
-    assert "FTS5" in db["books_fts"].schema
-    assert "porter" not in db["books_fts"].schema
+    assert "FTS5" in db["books_fts"].ddl
+    assert "porter" not in db["books_fts"].ddl
     # Now modify the FTS configuration
     should_have_changed_columns = "columns" in kwargs
     if "columns" not in kwargs:
@@ -396,9 +396,9 @@ def test_enable_fts_replace(kwargs):
     if "create_triggers" in kwargs:
         assert db["books"].triggers
     if "fts_version" in kwargs:
-        assert "FTS4" in db["books_fts"].schema
+        assert "FTS4" in db["books_fts"].ddl
     if "tokenize" in kwargs:
-        assert "porter" in db["books_fts"].schema
+        assert "porter" in db["books_fts"].ddl
 
 
 def test_enable_fts_replace_does_nothing_if_args_the_same():
