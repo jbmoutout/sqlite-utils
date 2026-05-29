@@ -296,12 +296,12 @@ def test_create_index_desc(db_path):
 def test_add_column(db_path, col_name, col_type, expected_schema):
     db = Database(db_path)
     db.create_table("dogs", {"name": str})
-    assert db["dogs"].schema == 'CREATE TABLE "dogs" (\n   "name" TEXT\n)'
+    assert db["dogs"].ddl == 'CREATE TABLE "dogs" (\n   "name" TEXT\n)'
     args = ["add-column", db_path, "dogs", col_name]
     if col_type is not None:
         args.append(col_type)
     assert CliRunner().invoke(cli.cli, args).exit_code == 0
-    assert db["dogs"].schema == expected_schema
+    assert db["dogs"].ddl == expected_schema
 
 
 @pytest.mark.parametrize("ignore", (True, False))
@@ -320,7 +320,7 @@ def test_add_column_ignore(db_path, ignore):
 def test_add_column_not_null_default(db_path):
     db = Database(db_path)
     db.create_table("dogs", {"name": str})
-    assert db["dogs"].schema == 'CREATE TABLE "dogs" (\n   "name" TEXT\n)'
+    assert db["dogs"].ddl == 'CREATE TABLE "dogs" (\n   "name" TEXT\n)'
     args = [
         "add-column",
         db_path,
@@ -330,7 +330,7 @@ def test_add_column_not_null_default(db_path):
         "dogs'dawg",
     ]
     assert CliRunner().invoke(cli.cli, args).exit_code == 0
-    assert db["dogs"].schema == (
+    assert db["dogs"].ddl == (
         'CREATE TABLE "dogs" (\n'
         '   "name" TEXT\n'
         ", \"nickname\" TEXT NOT NULL DEFAULT 'dogs''dawg')"
@@ -402,7 +402,7 @@ def test_add_column_foreign_key(db_path):
         cli.cli, ["add-column", db_path, "books", "author_id", "--fk", "authors"]
     )
     assert result.exit_code == 0, result.output
-    assert db["books"].schema == (
+    assert db["books"].ddl == (
         'CREATE TABLE "books" (\n'
         '   "title" TEXT,\n'
         '   "author_id" INTEGER REFERENCES "authors"("id")\n'
@@ -423,7 +423,7 @@ def test_add_column_foreign_key(db_path):
         ],
     )
     assert result.exit_code == 0, result.output
-    assert db["books"].schema == (
+    assert db["books"].ddl == (
         'CREATE TABLE "books" (\n'
         '   "title" TEXT,\n'
         '   "author_id" INTEGER REFERENCES "authors"("id"),\n'
@@ -498,7 +498,7 @@ def test_enable_fts(db_path):
         "    tokenize='porter',\n"
         '    content="http://example.com"'
         "\n)"
-    ) == db["http://example.com_fts"].schema
+    ) == db["http://example.com_fts"].ddl
     db["http://example.com"].drop()
 
 
@@ -1271,7 +1271,7 @@ def test_create_table(args, schema):
         )
         assert result.exit_code == 0
         db = Database("test.db")
-        assert schema == db["t"].schema
+        assert schema == db["t"].ddl
 
 
 def test_create_table_foreign_key():
@@ -1306,14 +1306,14 @@ def test_create_table_foreign_key():
             '   "id" INTEGER PRIMARY KEY,\n'
             '   "name" TEXT\n'
             ")"
-        ) == db["authors"].schema
+        ) == db["authors"].ddl
         assert (
             'CREATE TABLE "books" (\n'
             '   "id" INTEGER PRIMARY KEY,\n'
             '   "title" TEXT,\n'
             '   "author_id" INTEGER REFERENCES "authors"("id")\n'
             ")"
-        ) == db["books"].schema
+        ) == db["books"].ddl
 
 
 def test_create_table_error_if_table_exists():
@@ -1340,7 +1340,7 @@ def test_create_table_ignore():
             cli.cli, ["create-table", "test.db", "dogs", "id", "integer", "--ignore"]
         )
         assert result.exit_code == 0
-        assert 'CREATE TABLE "dogs" (\n   "name" TEXT\n)' == db["dogs"].schema
+        assert 'CREATE TABLE "dogs" (\n   "name" TEXT\n)' == db["dogs"].ddl
 
 
 def test_create_table_replace():
@@ -1352,7 +1352,7 @@ def test_create_table_replace():
             cli.cli, ["create-table", "test.db", "dogs", "id", "integer", "--replace"]
         )
         assert result.exit_code == 0
-        assert 'CREATE TABLE "dogs" (\n   "id" INTEGER\n)' == db["dogs"].schema
+        assert 'CREATE TABLE "dogs" (\n   "id" INTEGER\n)' == db["dogs"].ddl
 
 
 def test_create_view():
@@ -1364,7 +1364,7 @@ def test_create_view():
         )
         assert result.exit_code == 0
         assert (
-            'CREATE VIEW "version" AS select sqlite_version()' == db["version"].schema
+            'CREATE VIEW "version" AS select sqlite_version()' == db["version"].ddl
         )
 
 
@@ -1401,7 +1401,7 @@ def test_create_view_ignore():
         assert result.exit_code == 0
         assert (
             'CREATE VIEW "version" AS select sqlite_version() + 1'
-            == db["version"].schema
+            == db["version"].ddl
         )
 
 
@@ -1422,7 +1422,7 @@ def test_create_view_replace():
         )
         assert result.exit_code == 0
         assert (
-            'CREATE VIEW "version" AS select sqlite_version()' == db["version"].schema
+            'CREATE VIEW "version" AS select sqlite_version()' == db["version"].ddl
         )
 
 
@@ -1730,7 +1730,7 @@ def test_transform(db_path, args, expected_schema):
     result = CliRunner().invoke(cli.cli, ["transform", db_path, "dogs"] + args)
     print(result.output)
     assert result.exit_code == 0
-    schema = db["dogs"].schema
+    schema = db["dogs"].ddl
     assert schema == expected_schema
 
 
@@ -1803,7 +1803,7 @@ def test_transform_add_or_drop_foreign_key(db_path, extra_args, expected_schema)
         + extra_args,
     )
     assert result.exit_code == 0
-    schema = db["places"].schema
+    schema = db["places"].ddl
     assert schema == expected_schema
 
 
@@ -1871,11 +1871,11 @@ def test_extract(db_path, args, expected_table_schema, expected_other_schema):
     )
     print(result.output)
     assert result.exit_code == 0
-    schema = db["trees"].schema
+    schema = db["trees"].ddl
     assert schema == expected_table_schema
     other_schema = [t for t in db.tables if t.name not in ("trees", "Gosh", "Gosh2")][
         0
-    ].schema
+    ].ddl
     assert other_schema == expected_other_schema
 
 
@@ -2202,7 +2202,7 @@ def test_import_no_headers(tmpdir, args, tsv):
     )
     assert result.exit_code == 0, result.output
     db = Database(db_path)
-    schema = db["creatures"].schema
+    schema = db["creatures"].ddl
     assert schema == (
         'CREATE TABLE "creatures" (\n'
         '   "untitled_1" TEXT,\n'
@@ -2331,7 +2331,7 @@ def test_csv_detect_types_creates_real_columns(tmpdir):
     assert result.exit_code == 0
     db = Database(db_path)
     # Check that the schema uses REAL for the weight column
-    assert db["creatures"].schema == (
+    assert db["creatures"].ddl == (
         'CREATE TABLE "creatures" (\n'
         '   "name" TEXT,\n'
         '   "age" INTEGER,\n'
@@ -2357,7 +2357,7 @@ def test_insert_no_detect_types(tmpdir):
         {"name": "Cleo", "age": "6", "weight": "45.5"},
         {"name": "Dori", "age": "1", "weight": "3.5"},
     ]
-    assert db["creatures"].schema == (
+    assert db["creatures"].ddl == (
         'CREATE TABLE "creatures" (\n'
         '   "name" TEXT,\n'
         '   "age" TEXT,\n'
@@ -2392,7 +2392,7 @@ def test_upsert_no_detect_types(tmpdir):
         {"id": "1", "name": "Cleo", "age": "6", "weight": "45.5"},
         {"id": "2", "name": "Dori", "age": "1", "weight": "3.5"},
     ]
-    assert db["creatures"].schema == (
+    assert db["creatures"].ddl == (
         'CREATE TABLE "creatures" (\n'
         '   "id" TEXT PRIMARY KEY,\n'
         '   "name" TEXT,\n'

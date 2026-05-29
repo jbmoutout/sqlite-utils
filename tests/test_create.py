@@ -57,7 +57,7 @@ def test_create_table(fresh_db):
         '   "bytes_col" BLOB,\n'
         '   "datetime_col" TEXT\n'
         ")"
-    ) == table.schema
+    ) == table.ddl
 
 
 def test_create_table_compound_primary_key(fresh_db):
@@ -71,7 +71,7 @@ def test_create_table_compound_primary_key(fresh_db):
         '   "value" INTEGER,\n'
         '   PRIMARY KEY ("id1", "id2")\n'
         ")"
-    ) == table.schema
+    ) == table.ddl
     assert ["id1", "id2"] == table.pks
 
 
@@ -79,7 +79,7 @@ def test_create_table_compound_primary_key(fresh_db):
 def test_create_table_with_single_primary_key(fresh_db, pk):
     fresh_db["foo"].insert({"id": 1}, pk=pk)
     assert (
-        fresh_db["foo"].schema == 'CREATE TABLE "foo" (\n   "id" INTEGER PRIMARY KEY\n)'
+        fresh_db["foo"].ddl == 'CREATE TABLE "foo" (\n   "id" INTEGER PRIMARY KEY\n)'
     )
 
 
@@ -104,7 +104,7 @@ def test_create_table_with_defaults(fresh_db):
     ]
     assert (
         "CREATE TABLE \"players\" (\n   \"name\" TEXT DEFAULT 'bob''''bob',\n   \"score\" INTEGER DEFAULT 1\n)"
-    ) == table.schema
+    ) == table.ddl
 
 
 def test_create_table_with_bad_not_null(fresh_db):
@@ -127,7 +127,7 @@ def test_create_table_with_not_null(fresh_db):
     ]
     assert (
         'CREATE TABLE "players" (\n   "name" TEXT NOT NULL,\n   "score" INTEGER NOT NULL DEFAULT 3\n)'
-    ) == table.schema
+    ) == table.ddl
 
 
 @pytest.mark.parametrize(
@@ -314,7 +314,7 @@ def test_self_referential_foreign_key(fresh_db):
         '   "id" INTEGER PRIMARY KEY,\n'
         '   "ref" INTEGER REFERENCES "test_table"("id")\n'
         ")"
-    ) == table.schema
+    ) == table.ddl
 
 
 def test_create_error_if_invalid_foreign_keys(fresh_db):
@@ -394,9 +394,9 @@ def test_create_error_if_invalid_self_referential_foreign_keys(fresh_db):
 )
 def test_add_column(fresh_db, col_name, col_type, not_null_default, expected_schema):
     fresh_db.create_table("dogs", {"name": str})
-    assert fresh_db["dogs"].schema == 'CREATE TABLE "dogs" (\n   "name" TEXT\n)'
+    assert fresh_db["dogs"].ddl == 'CREATE TABLE "dogs" (\n   "name" TEXT\n)'
     fresh_db["dogs"].add_column(col_name, col_type, not_null_default=not_null_default)
-    assert fresh_db["dogs"].schema == expected_schema
+    assert fresh_db["dogs"].ddl == expected_schema
 
 
 def test_add_foreign_key(fresh_db):
@@ -497,7 +497,7 @@ def test_add_column_foreign_key(fresh_db):
     fresh_db.create_table("dogs", {"name": str})
     fresh_db.create_table("breeds", {"name": str})
     fresh_db["dogs"].add_column("breed_id", fk="breeds")
-    assert fresh_db["dogs"].schema == (
+    assert fresh_db["dogs"].ddl == (
         'CREATE TABLE "dogs" (\n'
         '   "name" TEXT,\n'
         '   "breed_id" INTEGER REFERENCES "breeds"("rowid")\n'
@@ -506,7 +506,7 @@ def test_add_column_foreign_key(fresh_db):
     # And again with an explicit primary key column
     fresh_db.create_table("subbreeds", {"name": str, "primkey": str}, pk="primkey")
     fresh_db["dogs"].add_column("subbreed_id", fk="subbreeds")
-    assert fresh_db["dogs"].schema == (
+    assert fresh_db["dogs"].ddl == (
         'CREATE TABLE "dogs" (\n'
         '   "name" TEXT,\n'
         '   "breed_id" INTEGER REFERENCES "breeds"("rowid"),\n'
@@ -520,7 +520,7 @@ def test_add_foreign_key_guess_table(fresh_db):
     fresh_db.create_table("breeds", {"name": str, "id": int}, pk="id")
     fresh_db["dogs"].add_column("breed_id", int)
     fresh_db["dogs"].add_foreign_key("breed_id")
-    assert fresh_db["dogs"].schema == (
+    assert fresh_db["dogs"].ddl == (
         'CREATE TABLE "dogs" (\n'
         '   "name" TEXT,\n'
         '   "breed_id" INTEGER REFERENCES "breeds"("id")\n'
@@ -593,7 +593,7 @@ def test_add_missing_columns_case_insensitive(fresh_db):
     table.insert({"id": 1, "name": "Cleo"}, pk="id")
     table.add_missing_columns([{"Name": ".", "age": 4}])
     assert (
-        table.schema
+        table.ddl
         == 'CREATE TABLE "foo" (\n   "id" INTEGER PRIMARY KEY,\n   "name" TEXT\n, "age" INTEGER)'
     )
 
@@ -1193,7 +1193,7 @@ def test_create(fresh_db):
         not_null=("float", "integer"),
         defaults={"integer": 0},
     )
-    assert fresh_db["t"].schema == (
+    assert fresh_db["t"].ddl == (
         'CREATE TABLE "t" (\n'
         '   "id" INTEGER PRIMARY KEY,\n'
         '   "float" REAL NOT NULL,\n'
@@ -1235,7 +1235,7 @@ def test_create_replace(fresh_db):
         fresh_db["t"].create({"id": int})
     # This should not
     fresh_db["t"].create({"name": str}, replace=True)
-    assert fresh_db["t"].schema == ('CREATE TABLE "t" (\n' '   "name" TEXT\n' ")")
+    assert fresh_db["t"].ddl == ('CREATE TABLE "t" (\n' '   "name" TEXT\n' ")")
 
 
 @pytest.mark.parametrize(
@@ -1309,7 +1309,7 @@ def test_create_transform(fresh_db, cols, kwargs, expected_schema, should_transf
         fresh_db["demo"].create(cols, **kwargs, transform=True)
     at_least_one_create_table = any(sql.startswith("CREATE TABLE") for sql, _ in traces)
     assert should_transform == at_least_one_create_table
-    new_schema = fresh_db["demo"].schema
+    new_schema = fresh_db["demo"].ddl
     assert new_schema == expected_schema, repr(new_schema)
     assert fresh_db["demo"].count == 1
 
@@ -1364,7 +1364,7 @@ def test_create_table_strict(fresh_db, strict):
         return
     if strict:
         expected_schema = 'CREATE TABLE "t" (\n   "id" INTEGER,\n   "f" REAL\n) STRICT'
-    assert table.schema == expected_schema
+    assert table.ddl == expected_schema
 
 
 @pytest.mark.parametrize("strict", (False, True))

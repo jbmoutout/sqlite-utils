@@ -113,7 +113,7 @@ def test_lookup_with_extra_insert_parameters(fresh_db):
         conversions={"convert_to_upper": "upper(?)"},
         columns={"make_this_integer": int},
     )
-    assert species.schema == (
+    assert species.ddl == (
         'CREATE TABLE "species" (\n'
         '   "renamed_id" INTEGER PRIMARY KEY,\n'
         '   "this_at_front" INTEGER,\n'
