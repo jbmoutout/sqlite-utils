@@ -16,6 +16,7 @@ from typing import (
     Iterable,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Sequence,
     Tuple,
@@ -29,39 +30,9 @@ SQLITE_MAX_VARS = 999
 
 _quote_fts_re = re.compile(r'\s+|(".*?")')
 
-_virtual_table_using_re = re.compile(
-    r"""
-^
-\s*CREATE\s+VIRTUAL\s+TABLE\s+
-(
-    '(?P<squoted_table>[^']*(?:''[^']*)*)' |
-    "(?P<dquoted_table>[^"]*(?:""[^"]*)*)" |
-    `(?P<backtick_table>[^`]+)`          |
-    \[(?P<squarequoted_table>[^\]]+)\]   |
-    (?P<identifier>
-        [A-Za-z_\u0080-\uffff]
-        [A-Za-z_\u0080-\uffff0-9\$]*
-    )
-)
-\s+(IF\s+NOT\s+EXISTS\s+)?
-USING\s+(?P<using>\w+)
-""",
-    re.VERBOSE | re.IGNORECASE,
-)
-
 
 def quote_identifier(identifier: str) -> str:
     return '"{}"'.format(identifier.replace('"', '""'))
-
-
-def quote_fts(query: str) -> str:
-    if query.count('"') % 2:
-        query += '"'
-    bits = _quote_fts_re.split(query)
-    bits = [b for b in bits if b and b != '""']
-    return " ".join(
-        '"{}"'.format(bit) if not bit.startswith('"') else bit for bit in bits
-    )
 
 
 def quote_default_value(value: object) -> str:
@@ -185,15 +156,9 @@ if pd:
     COLUMN_TYPE_MAPPING.update({pd.Timestamp: "TEXT"})
 
 
-class InsertResult:
-    __slots__ = ("sql", "params")
-
-    def __init__(self, sql: str, params: Sequence[Any]):
-        self.sql = sql
-        self.params = params
-
-    def __repr__(self) -> str:
-        return "InsertResult(sql={!r}, params={!r})".format(self.sql, self.params)
+class InsertResult(NamedTuple):
+    sql: str
+    params: Sequence[Any]
 
 
 class SqlGenerator:
@@ -302,10 +267,13 @@ class SqlGenerator:
         column_order: Optional[Sequence[str]] = None,
         tmp_suffix: Optional[str] = None,
         keep_table: Optional[str] = None,
-    ) -> List[str]:
+    ) -> Tuple[List[str], bool]:
         """Return ordered list of SQL statements for the copy/rename transform.
 
-        Returns statements in execution order:
+        Returns (statements, has_updated_rows) where has_updated_rows is True
+        when at least some rows are expected to be affected.
+
+        Statements in execution order:
           1. CREATE TABLE new_table (...)
           2. INSERT INTO new_table SELECT ... FROM old_table
           3. DROP TABLE old_table  (or ALTER TABLE old_table RENAME TO keep_table)
@@ -461,7 +429,7 @@ class SqlGenerator:
                                 index.name, col, table
                             )
                         )
-        return sqls
+        return sqls, True
 
     @staticmethod
     def insert(
@@ -476,16 +444,19 @@ class SqlGenerator:
         conversions: Optional[Dict[str, str]] = None,
         not_null: AbstractSet[str] = None,
         use_on_conflict: bool = True,
-    ) -> List[InsertResult]:
-        """Return list of InsertResult statements for INSERT/REPLACE/UPSERT.
+    ) -> Tuple[List[InsertResult], Optional[Any]]:
+        """Return (statements, last_pk) — SQL INSERT/UPSERT/REPLACE statements.
+
+        last_pk is non-None only for legacy upsert with a single row,
+        where the pk value can be statically determined from the input values.
+        For all other cases (regular insert, replace, modern ON CONFLICT upsert)
+        the caller must obtain last_pk from cursor.lastrowid after execution.
 
         Caller pre-resolves:
           - jsonify_if_needed() on each value
           - extract lookups (caller does the I/O)
           - row padding for missing columns, hash_id injection
           - flat param sequence
-
-        Caller owns last_pk tracking after execution.
         """
         if conversions is None:
             conversions = {}
@@ -505,7 +476,7 @@ class SqlGenerator:
                     quote_identifier(table), columns_sql, row_placeholders_sql
                 )
             )
-            return [InsertResult(sql, flat_params)]
+            return [InsertResult(sql, flat_params)], None
 
         if not upsert:
             or_ignore = " OR IGNORE" if ignore else ""
@@ -514,7 +485,7 @@ class SqlGenerator:
                     or_ignore, quote_identifier(table), columns_sql, row_placeholders_sql
                 )
             )
-            return [InsertResult(sql, flat_params)]
+            return [InsertResult(sql, flat_params)], None
 
         pk_cols = [pk] if isinstance(pk, str) else list(pk)
         non_pk_cols = [c for c in columns if c not in pk_cols]
@@ -548,12 +519,13 @@ class SqlGenerator:
                     do_clause,
                 )
             )
-            return [InsertResult(sql, flat_params)]
+            return [InsertResult(sql, flat_params)], None
 
         # Legacy upsert (SQLite < 3.24.0): INSERT OR IGNORE + UPDATE per row
         pks = pk_cols
         results = []
-        for record_values in values:
+        legacy_last_pk: Optional[Any] = None
+        for idx, record_values in enumerate(values):
             record = dict(zip(columns, record_values))
             placeholders = list(pks)
             if not_null:
@@ -594,4 +566,9 @@ class SqlGenerator:
                         + [record[pk] for pk in pks],
                     )
                 )
-        return results
+        if len(results) > 0 and pk is not None:
+            if isinstance(pk, str):
+                legacy_last_pk = values[0][columns.index(pk)]
+            else:
+                legacy_last_pk = tuple(values[0][columns.index(p)] for p in pk)
+        return results, legacy_last_pk

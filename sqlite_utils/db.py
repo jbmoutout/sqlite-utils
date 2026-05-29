@@ -17,7 +17,6 @@ from .sql_dialect import (
     Index,
     InsertResult,
     quote_default_value,
-    quote_fts as _quote_fts_fn,
     quote_identifier,
     _quote_fts_re,
     resolve_extracts,
@@ -514,7 +513,13 @@ class Database:
         ).fetchone()[0]
 
     def quote_fts(self, query: str) -> str:
-        return _quote_fts_fn(query)
+        if query.count('"') % 2:
+            query += '"'
+        bits = _quote_fts_re.split(query)
+        bits = [b for b in bits if b and b != '""']
+        return " ".join(
+            '"{}"'.format(bit) if not bit.startswith('"') else bit for bit in bits
+        )
 
     def quote_default_value(self, value: str) -> str:
         return quote_default_value(value)
@@ -1819,7 +1824,7 @@ class Table(Queryable):
                 pk = pks_renamed
 
         try:
-            sqls = SqlGenerator.transform(
+            sqls, has_updated_rows = SqlGenerator.transform(
                 self.name,
                 current_columns_typed,
                 current_pks,
@@ -2888,7 +2893,7 @@ class Table(Queryable):
         values = self._prepare_values(
             extracts, chunk, all_columns, hash_id, hash_id_columns, list_mode
         )
-        results = SqlGenerator.insert(
+        results, last_pk = SqlGenerator.insert(
             self.name,
             all_columns,
             values,
@@ -2902,13 +2907,8 @@ class Table(Queryable):
                 self.db.supports_on_conflict and not self.db.use_old_upsert
             ),
         )
-        # For legacy upsert: extract last_pk from values
-        self.last_pk = None
-        if upsert and not (self.db.supports_on_conflict and not self.db.use_old_upsert):
-            if num_records_processed == 1 and values:
-                pks = [pk] if isinstance(pk, str) else list(pk)
-                pk_values = tuple(values[0][all_columns.index(p)] for p in pks)
-                self.last_pk = pk_values[0] if len(pk_values) == 1 else pk_values
+        # last_pk from SqlGenerator for legacy upsert, else caller tracks via cursor
+        self.last_pk = last_pk
         return [(r.sql, r.params) for r in results]
 
     def insert_chunk(
