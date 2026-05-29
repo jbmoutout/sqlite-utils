@@ -967,210 +967,31 @@ def insert_upsert_options(*, require_pk=False):
     return inner
 
 
-def insert_upsert_implementation(
-    path,
-    table,
-    file,
-    pk,
-    flatten,
-    nl,
-    csv,
-    tsv,
-    empty_null,
-    lines,
-    text,
-    convert,
-    imports,
-    delimiter,
-    quotechar,
-    sniff,
-    no_headers,
-    encoding,
-    batch_size,
-    stop_after,
-    alter,
-    upsert,
-    ignore=False,
-    replace=False,
-    truncate=False,
-    not_null=None,
-    default=None,
-    detect_types=None,
-    no_detect_types=False,
-    analyze=False,
-    load_extension=None,
-    silent=False,
-    bulk_sql=None,
-    functions=None,
-    strict=False,
-):
-    db = sqlite_utils.Database(path)
-    _register_db_for_cleanup(db)
-    _load_extensions(db, load_extension)
-    _maybe_register_functions(db, functions)
-    if (delimiter or quotechar or sniff or no_headers) and not tsv:
-        csv = True
-    if (nl + csv + tsv) >= 2:
-        raise click.ClickException("Use just one of --nl, --csv or --tsv")
-    if (csv or tsv) and flatten:
-        raise click.ClickException("--flatten cannot be used with --csv or --tsv")
-    if empty_null and not (csv or tsv):
-        raise click.ClickException("--empty-null can only be used with --csv or --tsv")
-    if encoding and not (csv or tsv):
-        raise click.ClickException("--encoding must be used with --csv or --tsv")
-    if pk and len(pk) == 1:
-        pk = pk[0]
-    encoding = encoding or "utf-8-sig"
-
-    # The --sniff option needs us to buffer the file to peek ahead
-    sniff_buffer = None
-    decoded_buffer = None
-    if sniff:
-        sniff_buffer = io.BufferedReader(file, buffer_size=4096)
-        decoded_buffer = io.TextIOWrapper(sniff_buffer, encoding=encoding)
-    else:
-        decoded_buffer = io.TextIOWrapper(file, encoding=encoding)
-
-    # Track whether convert was applied in CLI (for lines/text modes)
-    has_cli_convert = False
-    with file_progress(decoded_buffer, silent=silent) as decoded:
-        if csv or tsv:
-            if sniff:
-                # Read first 2048 bytes and use that to detect
-                assert sniff_buffer is not None
-                first_bytes = sniff_buffer.peek(2048)
-                dialect = csv_std.Sniffer().sniff(
-                    first_bytes.decode(encoding, "ignore")
-                )
-            else:
-                dialect = "excel-tab" if tsv else "excel"
-            csv_reader_args: dict[str, Any] = {"dialect": dialect}
-            if delimiter:
-                csv_reader_args["delimiter"] = delimiter
-            if quotechar:
-                csv_reader_args["quotechar"] = quotechar
-            reader = csv_std.reader(decoded, **csv_reader_args)  # type: ignore
-            first_row = next(reader)
-            if no_headers:
-                headers = ["untitled_{}".format(i + 1) for i in range(len(first_row))]
-                reader = itertools.chain([first_row], reader)
-            else:
-                headers = first_row
-            if empty_null:
-                docs = (
-                    dict(zip(headers, [None if cell == "" else cell for cell in row]))
-                    for row in reader
-                )
-            else:
-                docs = (dict(zip(headers, row)) for row in reader)
-            use_detect_types = not no_detect_types
-        elif lines:
-            docs = ({"line": line.strip()} for line in decoded)
-            use_detect_types = False
-            if convert:
-                has_cli_convert = True
-                fn = _compile_code(convert, imports, variable="line")
-                docs = (fn(doc["line"]) for doc in docs)
-        elif text:
-            docs = ({"text": decoded.read()},)
-            use_detect_types = False
-            if convert:
-                has_cli_convert = True
-                fn = _compile_code(convert, imports, variable="text")
-                text_value = list(docs)[0]["text"]
-                fn_return = fn(text_value)
-                if isinstance(fn_return, dict):
-                    docs = [fn_return]
-                else:
-                    try:
-                        docs = iter(fn_return)
-                    except TypeError:
-                        raise click.ClickException(
-                            "--convert must return dict or iterator"
-                        )
-        else:
-            try:
-                if nl:
-                    docs = (json.loads(line) for line in decoded if line.strip())
-                else:
-                    docs = json.load(decoded)
-                    if isinstance(docs, dict):
-                        docs = [docs]
-            except json.decoder.JSONDecodeError as ex:
-                raise click.ClickException(
-                    "Invalid JSON - use --csv for CSV or --tsv for TSV files\n\nJSON error: {}".format(
-                        ex
-                    )
-                )
-            use_detect_types = False  # JSON/NL uses suggest_column_types internally
-
-        # Route to the Database seam — insert_records or execute_bulk
-        if bulk_sql:
-            db.execute_bulk(
-                bulk_sql,
-                docs,
-                batch_size=batch_size,
-                flatten=flatten if not has_cli_convert else False,
-                convert=(
-                    convert if not has_cli_convert and not (lines or text) else None
-                ),
-                imports=imports,
-                stop_after=stop_after,
+def _insert_upsert_error_handler(e):
+    """Convert common Database exceptions into ClickException messages."""
+    if isinstance(e, ValueError):
+        raise click.ClickException(str(e))
+    if (
+        isinstance(e, OperationalError)
+        and e.args
+        and (
+            "has no column named" in e.args[0]
+            or "no such column" in e.args[0]
+        )
+    ):
+        raise click.ClickException(
+            "{}\n\nTry using --alter to add additional columns".format(
+                e.args[0]
             )
-        else:
-            try:
-                db.insert_records(
-                    table,
-                    docs,
-                    pk=pk,
-                    batch_size=batch_size,
-                    alter=alter,
-                    upsert=upsert,
-                    ignore=ignore,
-                    replace=replace,
-                    truncate=truncate,
-                    analyze=analyze,
-                    strict=strict,
-                    not_null=not_null,
-                    defaults=default,
-                    flatten=flatten if not has_cli_convert else False,
-                    convert=(
-                        convert if not has_cli_convert and not (lines or text) else None
-                    ),
-                    imports=imports,
-                    stop_after=stop_after,
-                    detect_types=use_detect_types,
-                )
-            except Exception as e:
-                if isinstance(e, ValueError):
-                    raise click.ClickException(str(e))
-                if (
-                    isinstance(e, OperationalError)
-                    and e.args
-                    and (
-                        "has no column named" in e.args[0]
-                        or "no such column" in e.args[0]
-                    )
-                ):
-                    raise click.ClickException(
-                        "{}\n\nTry using --alter to add additional columns".format(
-                            e.args[0]
-                        )
-                    )
-                variables = _find_variables(e.__traceback__, ["sql", "parameters"])
-                if "sql" in variables and "parameters" in variables:
-                    raise click.ClickException(
-                        "{}\n\nsql = {}\nparameters = {}".format(
-                            str(e), variables["sql"], variables["parameters"]
-                        )
-                    )
-                raise
-
-    # Clean up open file-like objects
-    if sniff_buffer:
-        sniff_buffer.close()
-    if decoded_buffer:
-        decoded_buffer.close()
+        )
+    variables = _find_variables(e.__traceback__, ["sql", "parameters"])
+    if "sql" in variables and "parameters" in variables:
+        raise click.ClickException(
+            "{}\n\nsql = {}\nparameters = {}".format(
+                str(e), variables["sql"], variables["parameters"]
+            )
+        )
+    raise
 
 
 def _find_variables(tb, vars):
@@ -1280,44 +1101,136 @@ def insert(
         echo 'A bunch of words' | sqlite-utils insert words.db words - \\
           --text --convert '({"word": w} for w in text.split())'
     """
+    db = sqlite_utils.Database(path)
+    _register_db_for_cleanup(db)
+    _load_extensions(db, load_extension)
+    if pk and len(pk) == 1:
+        pk = pk[0]
+
+    if (nl + csv + tsv) >= 2:
+        raise click.ClickException("Use just one of --nl, --csv or --tsv")
+    if (csv or tsv) and flatten:
+        raise click.ClickException("--flatten cannot be used with --csv or --tsv")
+    if empty_null and not (csv or tsv):
+        raise click.ClickException("--empty-null can only be used with --csv or --tsv")
+    if encoding and not (csv or tsv):
+        raise click.ClickException("--encoding must be used with --csv or --tsv")
+    if (delimiter or quotechar or sniff or no_headers) and not tsv:
+        csv = True
+    encoding = encoding or "utf-8-sig"
+
+    sniff_buffer = None
+    decoded_buffer = None
+    if sniff:
+        sniff_buffer = io.BufferedReader(file, buffer_size=4096)
+        decoded_buffer = io.TextIOWrapper(sniff_buffer, encoding=encoding)
+    else:
+        decoded_buffer = io.TextIOWrapper(file, encoding=encoding)
+
+    has_cli_convert = False
     try:
-        insert_upsert_implementation(
-            path,
-            table,
-            file,
-            pk,
-            flatten,
-            nl,
-            csv,
-            tsv,
-            empty_null,
-            lines,
-            text,
-            convert,
-            imports,
-            delimiter,
-            quotechar,
-            sniff,
-            no_headers,
-            encoding,
-            batch_size,
-            stop_after,
-            alter=alter,
-            upsert=False,
-            ignore=ignore,
-            replace=replace,
-            truncate=truncate,
-            detect_types=detect_types,
-            no_detect_types=no_detect_types,
-            analyze=analyze,
-            load_extension=load_extension,
-            silent=silent,
-            not_null=not_null,
-            default=default,
-            strict=strict,
-        )
+        with file_progress(decoded_buffer, silent=silent) as decoded:
+            if csv or tsv:
+                if sniff:
+                    assert sniff_buffer is not None
+                    first_bytes = sniff_buffer.peek(2048)
+                    dialect = csv_std.Sniffer().sniff(
+                        first_bytes.decode(encoding, "ignore")
+                    )
+                else:
+                    dialect = "excel-tab" if tsv else "excel"
+                csv_reader_args: dict[str, Any] = {"dialect": dialect}
+                if delimiter:
+                    csv_reader_args["delimiter"] = delimiter
+                if quotechar:
+                    csv_reader_args["quotechar"] = quotechar
+                reader = csv_std.reader(decoded, **csv_reader_args)
+                first_row = next(reader)
+                if no_headers:
+                    headers = ["untitled_{}".format(i + 1) for i in range(len(first_row))]
+                    reader = itertools.chain([first_row], reader)
+                else:
+                    headers = first_row
+                if empty_null:
+                    docs = (
+                        dict(zip(headers, [None if cell == "" else cell for cell in row]))
+                        for row in reader
+                    )
+                else:
+                    docs = (dict(zip(headers, row)) for row in reader)
+                use_detect_types = not no_detect_types
+            elif lines:
+                docs = ({"line": line.strip()} for line in decoded)
+                use_detect_types = False
+                if convert:
+                    has_cli_convert = True
+                    fn = _compile_code(convert, imports, variable="line")
+                    docs = (fn(doc["line"]) for doc in docs)
+            elif text:
+                docs = ({"text": decoded.read()},)
+                use_detect_types = False
+                if convert:
+                    has_cli_convert = True
+                    fn = _compile_code(convert, imports, variable="text")
+                    text_value = list(docs)[0]["text"]
+                    fn_return = fn(text_value)
+                    if isinstance(fn_return, dict):
+                        docs = [fn_return]
+                    else:
+                        try:
+                            docs = iter(fn_return)
+                        except TypeError:
+                            raise click.ClickException(
+                                "--convert must return dict or iterator"
+                            )
+            else:
+                try:
+                    if nl:
+                        docs = (json.loads(line) for line in decoded if line.strip())
+                    else:
+                        docs = json.load(decoded)
+                        if isinstance(docs, dict):
+                            docs = [docs]
+                except json.decoder.JSONDecodeError as ex:
+                    raise click.ClickException(
+                        "Invalid JSON - use --csv for CSV or --tsv for TSV files\n\nJSON error: {}".format(
+                            ex
+                        )
+                    )
+                use_detect_types = False
+
+            try:
+                db.insert_records(
+                    table,
+                    docs,
+                    pk=pk,
+                    batch_size=batch_size,
+                    alter=alter,
+                    upsert=False,
+                    ignore=ignore,
+                    replace=replace,
+                    truncate=truncate,
+                    analyze=analyze,
+                    strict=strict,
+                    not_null=not_null,
+                    defaults=default,
+                    flatten=flatten if not has_cli_convert else False,
+                    convert=(
+                        convert if not has_cli_convert and not (lines or text) else None
+                    ),
+                    imports=imports,
+                    stop_after=stop_after,
+                    detect_types=use_detect_types,
+                )
+            except Exception as e:
+                _insert_upsert_error_handler(e)
     except UnicodeDecodeError as ex:
         raise click.ClickException(UNICODE_ERROR.format(ex))
+    finally:
+        if sniff_buffer:
+            sniff_buffer.close()
+        if decoded_buffer:
+            decoded_buffer.close()
 
 
 @cli.command()
@@ -1366,41 +1279,133 @@ def upsert(
             {"id": 2, "name": "Suna"}
         ]' | sqlite-utils upsert data.db chickens - --pk id
     """
+    db = sqlite_utils.Database(path)
+    _register_db_for_cleanup(db)
+    _load_extensions(db, load_extension)
+    if pk and len(pk) == 1:
+        pk = pk[0]
+
+    if (nl + csv + tsv) >= 2:
+        raise click.ClickException("Use just one of --nl, --csv or --tsv")
+    if (csv or tsv) and flatten:
+        raise click.ClickException("--flatten cannot be used with --csv or --tsv")
+    if empty_null and not (csv or tsv):
+        raise click.ClickException("--empty-null can only be used with --csv or --tsv")
+    if encoding and not (csv or tsv):
+        raise click.ClickException("--encoding must be used with --csv or --tsv")
+    if (delimiter or quotechar or sniff or no_headers) and not tsv:
+        csv = True
+    encoding = encoding or "utf-8-sig"
+
+    sniff_buffer = None
+    decoded_buffer = None
+    if sniff:
+        sniff_buffer = io.BufferedReader(file, buffer_size=4096)
+        decoded_buffer = io.TextIOWrapper(sniff_buffer, encoding=encoding)
+    else:
+        decoded_buffer = io.TextIOWrapper(file, encoding=encoding)
+
+    has_cli_convert = False
     try:
-        insert_upsert_implementation(
-            path,
-            table,
-            file,
-            pk,
-            flatten,
-            nl,
-            csv,
-            tsv,
-            empty_null,
-            lines,
-            text,
-            convert,
-            imports,
-            delimiter,
-            quotechar,
-            sniff,
-            no_headers,
-            encoding,
-            batch_size,
-            stop_after,
-            alter=alter,
-            upsert=True,
-            not_null=not_null,
-            default=default,
-            detect_types=detect_types,
-            no_detect_types=no_detect_types,
-            analyze=analyze,
-            load_extension=load_extension,
-            silent=silent,
-            strict=strict,
-        )
+        with file_progress(decoded_buffer, silent=silent) as decoded:
+            if csv or tsv:
+                if sniff:
+                    assert sniff_buffer is not None
+                    first_bytes = sniff_buffer.peek(2048)
+                    dialect = csv_std.Sniffer().sniff(
+                        first_bytes.decode(encoding, "ignore")
+                    )
+                else:
+                    dialect = "excel-tab" if tsv else "excel"
+                csv_reader_args: dict[str, Any] = {"dialect": dialect}
+                if delimiter:
+                    csv_reader_args["delimiter"] = delimiter
+                if quotechar:
+                    csv_reader_args["quotechar"] = quotechar
+                reader = csv_std.reader(decoded, **csv_reader_args)
+                first_row = next(reader)
+                if no_headers:
+                    headers = ["untitled_{}".format(i + 1) for i in range(len(first_row))]
+                    reader = itertools.chain([first_row], reader)
+                else:
+                    headers = first_row
+                if empty_null:
+                    docs = (
+                        dict(zip(headers, [None if cell == "" else cell for cell in row]))
+                        for row in reader
+                    )
+                else:
+                    docs = (dict(zip(headers, row)) for row in reader)
+                use_detect_types = not no_detect_types
+            elif lines:
+                docs = ({"line": line.strip()} for line in decoded)
+                use_detect_types = False
+                if convert:
+                    has_cli_convert = True
+                    fn = _compile_code(convert, imports, variable="line")
+                    docs = (fn(doc["line"]) for doc in docs)
+            elif text:
+                docs = ({"text": decoded.read()},)
+                use_detect_types = False
+                if convert:
+                    has_cli_convert = True
+                    fn = _compile_code(convert, imports, variable="text")
+                    text_value = list(docs)[0]["text"]
+                    fn_return = fn(text_value)
+                    if isinstance(fn_return, dict):
+                        docs = [fn_return]
+                    else:
+                        try:
+                            docs = iter(fn_return)
+                        except TypeError:
+                            raise click.ClickException(
+                                "--convert must return dict or iterator"
+                            )
+            else:
+                try:
+                    if nl:
+                        docs = (json.loads(line) for line in decoded if line.strip())
+                    else:
+                        docs = json.load(decoded)
+                        if isinstance(docs, dict):
+                            docs = [docs]
+                except json.decoder.JSONDecodeError as ex:
+                    raise click.ClickException(
+                        "Invalid JSON - use --csv for CSV or --tsv for TSV files\n\nJSON error: {}".format(
+                            ex
+                        )
+                    )
+                use_detect_types = False
+
+            try:
+                db.insert_records(
+                    table,
+                    docs,
+                    pk=pk,
+                    batch_size=batch_size,
+                    alter=alter,
+                    upsert=True,
+                    analyze=analyze,
+                    strict=strict,
+                    not_null=not_null,
+                    defaults=default,
+                    flatten=flatten if not has_cli_convert else False,
+                    convert=(
+                        convert if not has_cli_convert and not (lines or text) else None
+                    ),
+                    imports=imports,
+                    stop_after=stop_after,
+                    detect_types=use_detect_types,
+                )
+            except Exception as e:
+                _insert_upsert_error_handler(e)
     except UnicodeDecodeError as ex:
         raise click.ClickException(UNICODE_ERROR.format(ex))
+    finally:
+        if sniff_buffer:
+            sniff_buffer.close()
+        if decoded_buffer:
+            decoded_buffer.close()
 
 
 @cli.command()
@@ -1454,41 +1459,119 @@ def bulk(
             update chickens set name = :name where id = :id
         ' -
     """
+    db = sqlite_utils.Database(path)
+    _register_db_for_cleanup(db)
+    _load_extensions(db, load_extension)
+    _maybe_register_functions(db, functions)
+
+    if (nl + csv + tsv) >= 2:
+        raise click.ClickException("Use just one of --nl, --csv or --tsv")
+    if (csv or tsv) and flatten:
+        raise click.ClickException("--flatten cannot be used with --csv or --tsv")
+    if empty_null and not (csv or tsv):
+        raise click.ClickException("--empty-null can only be used with --csv or --tsv")
+    if encoding and not (csv or tsv):
+        raise click.ClickException("--encoding must be used with --csv or --tsv")
+    if (delimiter or quotechar or sniff or no_headers) and not tsv:
+        csv = True
+    encoding = encoding or "utf-8-sig"
+
+    sniff_buffer = None
+    decoded_buffer = None
+    if sniff:
+        sniff_buffer = io.BufferedReader(file, buffer_size=4096)
+        decoded_buffer = io.TextIOWrapper(sniff_buffer, encoding=encoding)
+    else:
+        decoded_buffer = io.TextIOWrapper(file, encoding=encoding)
+
+    has_cli_convert = False
     try:
-        insert_upsert_implementation(
-            path=path,
-            table=None,
-            file=file,
-            pk=None,
-            flatten=flatten,
-            nl=nl,
-            csv=csv,
-            tsv=tsv,
-            empty_null=empty_null,
-            lines=lines,
-            text=text,
-            convert=convert,
-            imports=imports,
-            delimiter=delimiter,
-            quotechar=quotechar,
-            sniff=sniff,
-            no_headers=no_headers,
-            encoding=encoding,
-            batch_size=batch_size,
-            stop_after=None,
-            alter=False,
-            upsert=False,
-            not_null=set(),
-            default={},
-            detect_types=False,
-            no_detect_types=True,
-            load_extension=load_extension,
-            silent=False,
-            bulk_sql=sql,
-            functions=functions,
-        )
+        with file_progress(decoded_buffer, silent=False) as decoded:
+            if csv or tsv:
+                if sniff:
+                    assert sniff_buffer is not None
+                    first_bytes = sniff_buffer.peek(2048)
+                    dialect = csv_std.Sniffer().sniff(
+                        first_bytes.decode(encoding, "ignore")
+                    )
+                else:
+                    dialect = "excel-tab" if tsv else "excel"
+                csv_reader_args: dict[str, Any] = {"dialect": dialect}
+                if delimiter:
+                    csv_reader_args["delimiter"] = delimiter
+                if quotechar:
+                    csv_reader_args["quotechar"] = quotechar
+                reader = csv_std.reader(decoded, **csv_reader_args)
+                first_row = next(reader)
+                if no_headers:
+                    headers = ["untitled_{}".format(i + 1) for i in range(len(first_row))]
+                    reader = itertools.chain([first_row], reader)
+                else:
+                    headers = first_row
+                if empty_null:
+                    docs = (
+                        dict(zip(headers, [None if cell == "" else cell for cell in row]))
+                        for row in reader
+                    )
+                else:
+                    docs = (dict(zip(headers, row)) for row in reader)
+            elif lines:
+                docs = ({"line": line.strip()} for line in decoded)
+                if convert:
+                    has_cli_convert = True
+                    fn = _compile_code(convert, imports, variable="line")
+                    docs = (fn(doc["line"]) for doc in docs)
+            elif text:
+                docs = ({"text": decoded.read()},)
+                if convert:
+                    has_cli_convert = True
+                    fn = _compile_code(convert, imports, variable="text")
+                    text_value = list(docs)[0]["text"]
+                    fn_return = fn(text_value)
+                    if isinstance(fn_return, dict):
+                        docs = [fn_return]
+                    else:
+                        try:
+                            docs = iter(fn_return)
+                        except TypeError:
+                            raise click.ClickException(
+                                "--convert must return dict or iterator"
+                            )
+            else:
+                try:
+                    if nl:
+                        docs = (json.loads(line) for line in decoded if line.strip())
+                    else:
+                        docs = json.load(decoded)
+                        if isinstance(docs, dict):
+                            docs = [docs]
+                except json.decoder.JSONDecodeError as ex:
+                    raise click.ClickException(
+                        "Invalid JSON - use --csv for CSV or --tsv for TSV files\n\nJSON error: {}".format(
+                            ex
+                        )
+                    )
+
+            try:
+                db.execute_bulk(
+                    sql,
+                    docs,
+                    batch_size=batch_size,
+                    flatten=flatten if not has_cli_convert else False,
+                    convert=(
+                        convert if not has_cli_convert and not (lines or text) else None
+                    ),
+                    imports=imports,
+                )
+            except (OperationalError, sqlite3.IntegrityError) as e:
+                raise click.ClickException(str(e))
     except (OperationalError, sqlite3.IntegrityError) as e:
         raise click.ClickException(str(e))
+    finally:
+        if sniff_buffer:
+            sniff_buffer.close()
+        if decoded_buffer:
+            decoded_buffer.close()
 
 
 @cli.command(name="create-database")
