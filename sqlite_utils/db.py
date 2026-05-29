@@ -3079,7 +3079,7 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
-    def build_insert_queries_and_params(
+    def _build_insert_queries_and_params(
         self,
         extracts,
         chunk,
@@ -3258,7 +3258,7 @@ class Table(Queryable):
                     self.last_pk = pk_values
         return queries_and_params
 
-    def insert_chunk(
+    def _execute_chunk(
         self,
         alter,
         extracts,
@@ -3273,9 +3273,9 @@ class Table(Queryable):
         num_records_processed,
         replace,
         ignore,
-        list_mode=False,
+        list_mode,
     ) -> Optional[sqlite3.Cursor]:
-        queries_and_params = self.build_insert_queries_and_params(
+        queries_and_params = self._build_insert_queries_and_params(
             extracts,
             chunk,
             all_columns,
@@ -3297,47 +3297,8 @@ class Table(Queryable):
                     result = self.db.execute(query, params)
                 except OperationalError as e:
                     if alter and (" column" in e.args[0]):
-                        # Attempt to add any missing columns, then try again
                         self.add_missing_columns(chunk)
                         result = self.db.execute(query, params)
-                    elif e.args[0] == "too many SQL variables":
-                        first_half = chunk[: len(chunk) // 2]
-                        second_half = chunk[len(chunk) // 2 :]
-
-                        self.insert_chunk(
-                            alter,
-                            extracts,
-                            first_half,
-                            all_columns,
-                            hash_id,
-                            hash_id_columns,
-                            upsert,
-                            pk,
-                            not_null,
-                            conversions,
-                            num_records_processed,
-                            replace,
-                            ignore,
-                            list_mode,
-                        )
-
-                        result = self.insert_chunk(
-                            alter,
-                            extracts,
-                            second_half,
-                            all_columns,
-                            hash_id,
-                            hash_id_columns,
-                            upsert,
-                            pk,
-                            not_null,
-                            conversions,
-                            num_records_processed,
-                            replace,
-                            ignore,
-                            list_mode,
-                        )
-
                     else:
                         raise
         return result
@@ -3583,22 +3544,26 @@ class Table(Queryable):
 
             first = False
 
-            result = self.insert_chunk(
-                alter,
-                extracts,
-                chunk,
-                all_columns,
-                hash_id,
-                hash_id_columns,
-                upsert,
-                pk,
-                not_null,
-                conversions,
-                num_records_processed,
-                replace,
-                ignore,
-                list_mode,
-            )
+            # Worklist loop: execute chunk, split on too-many-SQL-variables
+            pending = [chunk]
+            while pending:
+                current = pending.pop(0)
+                try:
+                    result = self._execute_chunk(
+                        alter, extracts, current, all_columns,
+                        hash_id, hash_id_columns, upsert, pk,
+                        not_null, conversions, num_records_processed,
+                        replace, ignore, list_mode,
+                    )
+                except OperationalError as e:
+                    if e.args[0] == "too many SQL variables":
+                        mid = len(current) // 2
+                        if mid == 0:
+                            raise
+                        pending.insert(0, current[mid:])
+                        pending.insert(0, current[:mid])
+                    else:
+                        raise
 
         # If we only handled a single row populate self.last_pk
         if num_records_processed == 1:
