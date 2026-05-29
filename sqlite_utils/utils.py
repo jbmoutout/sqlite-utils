@@ -575,6 +575,14 @@ def _compile_code(
     return cast(Callable[..., object], globals_dict["fn"])
 
 
+def verify_is_dict(doc: Any) -> Dict[str, Any]:
+    if not isinstance(doc, dict):
+        raise ValueError(
+            "Rows must all be dictionaries, got: {}".format(repr(doc)[:1000])
+        )
+    return cast(Dict[str, Any], doc)
+
+
 def chunks(sequence: Iterable[T], size: int) -> Iterable[Iterable[T]]:
     """
     Iterate over chunks of the sequence of the given size.
