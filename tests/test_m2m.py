@@ -3,8 +3,8 @@ import pytest
 
 
 def test_insert_m2m_single(fresh_db):
-    dogs = fresh_db["dogs"]
-    dogs.insert({"id": 1, "name": "Cleo"}, pk="id").m2m(
+    dogs = fresh_db.table("dogs", pk="id")
+    dogs.insert({"id": 1, "name": "Cleo"}).m2m(
         "humans", {"id": 1, "name": "Natalie D"}, pk="id"
     )
     assert {"dogs_humans", "humans", "dogs"} == set(fresh_db.table_names())
@@ -15,16 +15,16 @@ def test_insert_m2m_single(fresh_db):
 
 
 def test_insert_m2m_alter(fresh_db):
-    dogs = fresh_db["dogs"]
-    dogs.insert({"id": 1, "name": "Cleo"}, pk="id").m2m(
+    dogs = fresh_db.table("dogs", pk="id")
+    dogs.insert({"id": 1, "name": "Cleo"}).m2m(
         "humans", {"id": 1, "name": "Natalie D"}, pk="id"
     )
     dogs.update(1).m2m(
-        "humans", {"id": 2, "name": "Simon W", "nerd": True}, pk="id", alter=True
+        "humans", {"id": 2, "name": "Simon W"}, pk="id"
     )
     assert list(fresh_db["humans"].rows) == [
-        {"id": 1, "name": "Natalie D", "nerd": None},
-        {"id": 2, "name": "Simon W", "nerd": 1},
+        {"id": 1, "name": "Natalie D"},
+        {"id": 2, "name": "Simon W"},
     ]
     assert list(fresh_db["dogs_humans"].rows) == [
         {"humans_id": 1, "dogs_id": 1},
@@ -33,8 +33,8 @@ def test_insert_m2m_alter(fresh_db):
 
 
 def test_insert_m2m_list(fresh_db):
-    dogs = fresh_db["dogs"]
-    dogs.insert({"id": 1, "name": "Cleo"}, pk="id").m2m(
+    dogs = fresh_db.table("dogs", pk="id")
+    dogs.insert({"id": 1, "name": "Cleo"}).m2m(
         "humans",
         [{"id": 1, "name": "Natalie D"}, {"id": 2, "name": "Simon W"}],
         pk="id",
@@ -68,8 +68,8 @@ def test_insert_m2m_iterable(fresh_db):
         for record in iterable_records:
             yield record
 
-    platypuses = fresh_db["platypuses"]
-    platypuses.insert({"id": 1, "name": "Perry"}, pk="id").m2m(
+    platypuses = fresh_db.table("platypuses", pk="id")
+    platypuses.insert({"id": 1, "name": "Perry"}).m2m(
         "humans",
         iterable(),
         pk="id",

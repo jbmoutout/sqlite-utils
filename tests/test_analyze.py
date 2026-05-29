@@ -3,9 +3,9 @@ import pytest
 
 @pytest.fixture
 def db(fresh_db):
-    fresh_db["one_index"].insert({"id": 1, "name": "Cleo"}, pk="id")
+    fresh_db.table("one_index", pk="id").insert({"id": 1, "name": "Cleo"})
     fresh_db["one_index"].create_index(["name"])
-    fresh_db["two_indexes"].insert({"id": 1, "name": "Cleo", "species": "dog"}, pk="id")
+    fresh_db.table("two_indexes", pk="id").insert({"id": 1, "name": "Cleo", "species": "dog"})
     fresh_db["two_indexes"].create_index(["name"])
     fresh_db["two_indexes"].create_index(["species"])
     return fresh_db

@@ -7,23 +7,23 @@ from sqlite_utils.db import NotFoundError
 
 
 def test_update_rowid_table(fresh_db):
-    table = fresh_db["table"]
+    table = fresh_db.table("table")
     rowid = table.insert({"foo": "bar"}).last_pk
     table.update(rowid, {"foo": "baz"})
     assert [{"foo": "baz"}] == list(table.rows)
 
 
 def test_update_pk_table(fresh_db):
-    table = fresh_db["table"]
-    pk = table.insert({"foo": "bar", "id": 5}, pk="id").last_pk
+    table = fresh_db.table("table", pk="id")
+    pk = table.insert({"foo": "bar", "id": 5}).last_pk
     assert 5 == pk
     table.update(pk, {"foo": "baz"})
     assert [{"id": 5, "foo": "baz"}] == list(table.rows)
 
 
 def test_update_compound_pk_table(fresh_db):
-    table = fresh_db["table"]
-    pk = table.insert({"id1": 5, "id2": 3, "v": 1}, pk=("id1", "id2")).last_pk
+    table = fresh_db.table("table", pk=("id1", "id2"))
+    pk = table.insert({"id1": 5, "id2": 3, "v": 1}).last_pk
     assert (5, 3) == pk
     table.update(pk, {"v": 2})
     assert [{"id1": 5, "id2": 3, "v": 2}] == list(table.rows)
@@ -42,8 +42,8 @@ def test_update_compound_pk_table(fresh_db):
     ),
 )
 def test_update_invalid_pk(fresh_db, pk, update_pk):
-    table = fresh_db["table"]
-    table.insert({"id1": 5, "id2": 3, "v": 1}, pk=pk).last_pk
+    table = fresh_db.table("table", pk=pk)
+    table.insert({"id1": 5, "id2": 3, "v": 1}).last_pk
     with pytest.raises(NotFoundError):
         table.update(update_pk, {"v": 2})
 
@@ -106,7 +106,7 @@ def test_update_with_no_values_sets_last_pk(fresh_db):
     ),
 )
 def test_update_dictionaries_and_lists_as_json(fresh_db, data_structure):
-    fresh_db["test"].insert({"id": 1, "data": ""}, pk="id")
+    fresh_db.table("test", pk="id").insert({"id": 1, "data": ""})
     fresh_db["test"].update(1, {"data": data_structure})
     row = fresh_db.execute("select id, data from test").fetchone()
     assert row[0] == 1

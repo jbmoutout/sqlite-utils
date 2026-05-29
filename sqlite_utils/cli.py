@@ -2898,8 +2898,8 @@ def _analyze(db, tables, columns, save, common_limit=10, no_most=False, no_least
             least_common=not no_least,
         )
         if save:
-            db["_analyze_tables_"].insert(
-                column_details._asdict(), pk=("table", "column"), replace=True
+            db.table("_analyze_tables_", pk=("table", "column")).insert(
+                column_details._asdict(), replace=True
             )
         most_common_rendered = ""
         if column_details.num_null != column_details.total_rows:

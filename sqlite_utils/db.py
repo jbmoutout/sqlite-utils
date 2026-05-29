@@ -3340,18 +3340,8 @@ class Table(Queryable):
         record: Dict[str, Any],
         ignore: bool = False,
         replace: bool = False,
-        pk=DEFAULT,
-        foreign_keys=DEFAULT,
-        column_order=DEFAULT,
-        not_null=DEFAULT,
-        defaults=DEFAULT,
-        hash_id=DEFAULT,
-        hash_id_columns=DEFAULT,
-        alter=DEFAULT,
-        extracts=DEFAULT,
-        conversions=DEFAULT,
-        columns=DEFAULT,
-        strict=DEFAULT,
+        alter: bool = False,
+        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Insert a single record into the table. The table will be created with a schema that matches
@@ -3362,23 +3352,16 @@ class Table(Queryable):
         :param record: Dictionary record to be inserted
         :param ignore: If a record already exists with this primary key, ignore this insert.
         :param replace: If a record already exists with this primary key, replace it with this new record.
+        :param alter: If True, alter the table to add any missing columns automatically.
+        :param conversions: Dictionary specifying SQL conversion functions to be applied to the data
+          while it is being inserted, for example ``{"name": "upper(?)"}``.
         """
         return self.insert_all(
             [record],
             ignore=ignore,
             replace=replace,
-            pk=pk,
-            foreign_keys=foreign_keys,
-            column_order=column_order,
-            not_null=not_null,
-            defaults=defaults,
-            hash_id=hash_id,
-            hash_id_columns=hash_id_columns,
             alter=alter,
-            extracts=extracts,
             conversions=conversions,
-            columns=columns,
-            strict=strict,
         )
 
     def insert_all(
@@ -3393,18 +3376,8 @@ class Table(Queryable):
         analyze: bool = False,
         upsert: bool = False,
         batch_size: Optional[int] = None,
-        pk=DEFAULT,
-        foreign_keys=DEFAULT,
-        column_order=DEFAULT,
-        not_null=DEFAULT,
-        defaults=DEFAULT,
-        hash_id=DEFAULT,
-        hash_id_columns=DEFAULT,
-        alter=DEFAULT,
-        extracts=DEFAULT,
-        conversions=DEFAULT,
-        columns=DEFAULT,
-        strict=DEFAULT,
+        alter: bool = False,
+        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Like ``.insert()`` but takes a list of records and ensures that the table
@@ -3412,21 +3385,18 @@ class Table(Queryable):
 
         Use ``analyze=True`` to run ``ANALYZE`` after the insert has completed.
         """
-        pk = pk if pk is not DEFAULT else self._pk
-        foreign_keys = foreign_keys if foreign_keys is not DEFAULT else self._foreign_keys
-        column_order = column_order if column_order is not DEFAULT else self._column_order
-        not_null = not_null if not_null is not DEFAULT else self._not_null
-        defaults = defaults if defaults is not DEFAULT else self._column_defaults
-        batch_size = batch_size if batch_size is not None else self._batch_size
-        hash_id = hash_id if hash_id is not DEFAULT else self._hash_id
-        hash_id_columns = hash_id_columns if hash_id_columns is not DEFAULT else self._hash_id_columns
-        alter = alter if alter is not DEFAULT else self._alter
-        ignore = ignore if ignore is not DEFAULT else False
-        replace = replace if replace is not DEFAULT else False
-        extracts = extracts if extracts is not DEFAULT else self._extracts
-        conversions = (conversions if conversions is not DEFAULT else self._conversions) or {}
-        columns = columns if columns is not DEFAULT else self._columns_override
-        strict = strict if strict is not DEFAULT else self._strict
+        pk = self._pk
+        foreign_keys = self._foreign_keys
+        column_order = self._column_order
+        not_null = self._not_null
+        defaults = self._column_defaults
+        batch_size = self._batch_size if batch_size is None else batch_size
+        hash_id = self._hash_id
+        hash_id_columns = self._hash_id_columns
+        extracts = self._extracts
+        conversions = self._conversions if conversions is None else conversions
+        columns = self._columns_override
+        strict = self._strict
 
         if hash_id_columns and hash_id is None:
             hash_id = "id"
@@ -3620,18 +3590,8 @@ class Table(Queryable):
     def upsert(
         self,
         record: Dict[str, Any],
-        pk=DEFAULT,
-        foreign_keys=DEFAULT,
-        column_order=DEFAULT,
-        not_null=DEFAULT,
-        defaults=DEFAULT,
-        hash_id=DEFAULT,
-        hash_id_columns=DEFAULT,
-        alter=DEFAULT,
-        extracts=DEFAULT,
-        conversions=DEFAULT,
-        columns=DEFAULT,
-        strict=DEFAULT,
+        alter: bool = False,
+        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Like ``.insert()`` but performs an ``UPSERT``, where records are inserted if they do
@@ -3639,21 +3599,7 @@ class Table(Queryable):
 
         See :ref:`python_api_upsert`.
         """
-        return self.upsert_all(
-            [record],
-            pk=pk,
-            foreign_keys=foreign_keys,
-            column_order=column_order,
-            not_null=not_null,
-            defaults=defaults,
-            hash_id=hash_id,
-            hash_id_columns=hash_id_columns,
-            alter=alter,
-            extracts=extracts,
-            conversions=conversions,
-            columns=columns,
-            strict=strict,
-        )
+        return self.upsert_all([record], alter=alter, conversions=conversions)
 
     def upsert_all(
         self,
@@ -3662,19 +3608,9 @@ class Table(Queryable):
             Iterable[Sequence[Any]],
         ],
         analyze: bool = False,
-        pk=DEFAULT,
-        foreign_keys=DEFAULT,
-        column_order=DEFAULT,
-        not_null=DEFAULT,
-        defaults=DEFAULT,
         batch_size: Optional[int] = None,
-        hash_id=DEFAULT,
-        hash_id_columns=DEFAULT,
-        alter=DEFAULT,
-        extracts=DEFAULT,
-        conversions=DEFAULT,
-        columns=DEFAULT,
-        strict=DEFAULT,
+        alter: bool = False,
+        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Like ``.upsert()`` but can be applied to a list of records.
@@ -3682,20 +3618,10 @@ class Table(Queryable):
         return self.insert_all(
             records,
             analyze=analyze,
-            pk=pk,
-            foreign_keys=foreign_keys,
-            column_order=column_order,
-            not_null=not_null,
-            defaults=defaults,
-            batch_size=batch_size,
-            hash_id=hash_id,
-            hash_id_columns=hash_id_columns,
-            alter=alter,
-            extracts=extracts,
-            conversions=conversions,
-            columns=columns,
             upsert=True,
-            strict=strict,
+            batch_size=batch_size,
+            alter=alter,
+            conversions=conversions,
         )
 
     def add_missing_columns(self, records: Iterable[Dict[str, Any]]) -> "Table":
@@ -3745,6 +3671,23 @@ class Table(Queryable):
         """
         assert isinstance(lookup_values, dict)
         assert pk is not None
+        self._pk = pk
+        if foreign_keys is not None:
+            self._foreign_keys = foreign_keys
+        if column_order is not None:
+            self._column_order = column_order
+        if not_null is not None:
+            self._not_null = not_null
+        if defaults is not None:
+            self._column_defaults = defaults
+        if extracts is not None:
+            self._extracts = extracts
+        if conversions is not None:
+            self._conversions = conversions
+        if columns is not None:
+            self._columns_override = columns
+        if strict:
+            self._strict = strict
         if extra_values is not None:
             assert isinstance(extra_values, dict)
         combined_values = dict(lookup_values)
@@ -3768,31 +3711,13 @@ class Table(Queryable):
             except IndexError:
                 return self.insert(
                     combined_values,
-                    pk=pk,
-                    foreign_keys=foreign_keys,
-                    column_order=column_order,
-                    not_null=not_null,
-                    defaults=defaults,
-                    extracts=extracts,
-                    conversions=conversions,
-                    columns=columns,
-                    strict=strict,
                 ).last_pk
         else:
-            pk = self.insert(
+            pk_value = self.insert(
                 combined_values,
-                pk=pk,
-                foreign_keys=foreign_keys,
-                column_order=column_order,
-                not_null=not_null,
-                defaults=defaults,
-                extracts=extracts,
-                conversions=conversions,
-                columns=columns,
-                strict=strict,
             ).last_pk
             self.create_index(lookup_values.keys(), unique=True)
-            return pk
+            return pk_value
 
     def m2m(
         self,
@@ -3800,7 +3725,7 @@ class Table(Queryable):
         record_or_iterable: Optional[
             Union[Iterable[Dict[str, Any]], Dict[str, Any]]
         ] = None,
-        pk: Optional[Union[Any, Default]] = DEFAULT,
+        pk: Optional[Any] = None,
         lookup: Optional[Dict[str, Any]] = None,
         m2m_table: Optional[str] = None,
         alter: bool = False,
@@ -3828,7 +3753,7 @@ class Table(Queryable):
           already exists.
         """
         if isinstance(other_table, str):
-            other_table = self.db.table(other_table, pk=pk)
+            other_table = self.db.table(other_table, pk=pk, alter=alter)
         our_id = self.last_pk
         if lookup is not None:
             assert record_or_iterable is None, "Provide lookup= or record, not both"
@@ -3862,7 +3787,7 @@ class Table(Queryable):
             # Ensure each record exists in other table
             for record in records:
                 id = other_table.insert(
-                    cast(dict, record), pk=pk, replace=True, alter=alter
+                    cast(dict, record), replace=True
                 ).last_pk
                 m2m_table_obj.insert(
                     {

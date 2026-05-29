@@ -6,17 +6,17 @@ import pytest
 @pytest.mark.parametrize("use_old_upsert", (False, True))
 def test_upsert(use_old_upsert):
     db = Database(memory=True, use_old_upsert=use_old_upsert)
-    table = db["table"]
-    table.insert({"id": 1, "name": "Cleo"}, pk="id")
-    table.upsert({"id": 1, "age": 5}, pk="id", alter=True)
+    table = db.table("table", pk="id")
+    table.insert({"id": 1, "name": "Cleo"})
+    table.upsert({"id": 1, "age": 5}, alter=True)
     assert list(table.rows) == [{"id": 1, "name": "Cleo", "age": 5}]
     assert table.last_pk == 1
 
 
 def test_upsert_all(fresh_db):
-    table = fresh_db["table"]
-    table.upsert_all([{"id": 1, "name": "Cleo"}, {"id": 2, "name": "Nixie"}], pk="id")
-    table.upsert_all([{"id": 1, "age": 5}, {"id": 2, "age": 5}], pk="id", alter=True)
+    table = fresh_db.table("table", pk="id")
+    table.upsert_all([{"id": 1, "name": "Cleo"}, {"id": 2, "name": "Nixie"}])
+    table.upsert_all([{"id": 1, "age": 5}, {"id": 2, "age": 5}], alter=True)
     assert list(table.rows) == [
         {"id": 1, "name": "Cleo", "age": 5},
         {"id": 2, "name": "Nixie", "age": 5},
@@ -25,24 +25,20 @@ def test_upsert_all(fresh_db):
 
 
 def test_upsert_all_single_column(fresh_db):
-    table = fresh_db["table"]
-    table.upsert_all([{"name": "Cleo"}], pk="name")
+    table = fresh_db.table("table", pk="name")
+    table.upsert_all([{"name": "Cleo"}])
     assert list(table.rows) == [{"name": "Cleo"}]
     assert table.pks == ["name"]
 
 
 def test_upsert_all_not_null(fresh_db):
     # https://github.com/simonw/sqlite-utils/issues/538
-    fresh_db["comments"].upsert_all(
-        [{"id": 1, "name": "Cleo"}],
-        pk="id",
-        not_null=["name"],
-    )
+    fresh_db.table("comments", pk="id", not_null=["name"]).upsert_all([{"id": 1, "name": "Cleo"}])
     assert list(fresh_db["comments"].rows) == [{"id": 1, "name": "Cleo"}]
 
 
 def test_upsert_error_if_no_pk(fresh_db):
-    table = fresh_db["table"]
+    table = fresh_db.table("table")
     with pytest.raises(PrimaryKeyRequired):
         table.upsert_all([{"id": 1, "name": "Cleo"}])
     with pytest.raises(PrimaryKeyRequired):
@@ -50,8 +46,8 @@ def test_upsert_error_if_no_pk(fresh_db):
 
 
 def test_upsert_with_hash_id(fresh_db):
-    table = fresh_db["table"]
-    table.upsert({"foo": "bar"}, hash_id="pk")
+    table = fresh_db.table("table", hash_id="pk")
+    table.upsert({"foo": "bar"})
     assert [{"pk": "a5e744d0164540d33b1d7ea616c28f2fa97e754a", "foo": "bar"}] == list(
         table.rows
     )
@@ -60,8 +56,11 @@ def test_upsert_with_hash_id(fresh_db):
 
 @pytest.mark.parametrize("hash_id", (None, "custom_id"))
 def test_upsert_with_hash_id_columns(fresh_db, hash_id):
-    table = fresh_db["table"]
-    table.upsert({"a": 1, "b": 2, "c": 3}, hash_id=hash_id, hash_id_columns=("a", "b"))
+    kwargs = {"hash_id_columns": ["a", "b"]}
+    if hash_id:
+        kwargs["hash_id"] = hash_id
+    table = fresh_db.table("table", **kwargs)
+    table.upsert({"a": 1, "b": 2, "c": 3})
     assert list(table.rows) == [
         {
             hash_id or "id": "4acc71e0547112eb432f0a36fb1924c4a738cb49",
@@ -71,7 +70,7 @@ def test_upsert_with_hash_id_columns(fresh_db, hash_id):
         }
     ]
     assert table.last_pk == "4acc71e0547112eb432f0a36fb1924c4a738cb49"
-    table.upsert({"a": 1, "b": 2, "c": 4}, hash_id=hash_id, hash_id_columns=("a", "b"))
+    table.upsert({"a": 1, "b": 2, "c": 4})
     assert list(table.rows) == [
         {
             hash_id or "id": "4acc71e0547112eb432f0a36fb1924c4a738cb49",
@@ -83,21 +82,16 @@ def test_upsert_with_hash_id_columns(fresh_db, hash_id):
 
 
 def test_upsert_compound_primary_key(fresh_db):
-    table = fresh_db["table"]
-    table.upsert_all(
-        [
-            {"species": "dog", "id": 1, "name": "Cleo", "age": 4},
-            {"species": "cat", "id": 1, "name": "Catbag"},
-        ],
-        pk=("species", "id"),
-    )
+    table = fresh_db.table("table", pk=("species", "id"))
+    table.upsert_all([
+            {"species": "dog", "id": 1, "name": "Cleo", "age": 4}, {"species": "cat", "id": 1, "name": "Catbag"}, ])
     assert table.last_pk is None
-    table.upsert({"species": "dog", "id": 1, "age": 5}, pk=("species", "id"))
+    table.upsert({"species": "dog", "id": 1, "age": 5})
     assert ("dog", 1) == table.last_pk
     assert [
         {"species": "dog", "id": 1, "name": "Cleo", "age": 5},
         {"species": "cat", "id": 1, "name": "Catbag", "age": None},
     ] == list(table.rows)
     # .upsert_all() with a single item should set .last_pk
-    table.upsert_all([{"species": "cat", "id": 1, "age": 5}], pk=("species", "id"))
+    table.upsert_all([{"species": "cat", "id": 1, "age": 5}])
     assert ("cat", 1) == table.last_pk

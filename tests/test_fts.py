@@ -350,11 +350,11 @@ def test_rebuild_removes_junk_docsize_rows(tmpdir, fts_version):
     path = tmpdir / "test.db"
     db = Database(str(path), recursive_triggers=False)
     licenses = [{"key": "apache2", "name": "Apache 2"}, {"key": "bsd", "name": "BSD"}]
-    db["licenses"].insert_all(licenses, pk="key", replace=True)
+    db.table("licenses", pk="key").insert_all(licenses, replace=True)
     db["licenses"].enable_fts(["name"], create_triggers=True, fts_version=fts_version)
     assert db["licenses_fts_docsize"].count == 2
     # Bug: insert with replace increases the number of rows in _docsize:
-    db["licenses"].insert_all(licenses, pk="key", replace=True)
+    db.table("licenses", pk="key").insert_all(licenses, replace=True)
     assert db["licenses_fts_docsize"].count == 4
     # rebuild should fix this:
     db["licenses_fts"].rebuild_fts()
@@ -372,14 +372,8 @@ def test_rebuild_removes_junk_docsize_rows(tmpdir, fts_version):
 )
 def test_enable_fts_replace(kwargs):
     db = Database(memory=True)
-    db["books"].insert(
-        {
-            "id": 1,
-            "title": "Habits of Australian Marsupials",
-            "author": "Marlee Hawkins",
-        },
-        pk="id",
-    )
+    db.table("books", pk="id").insert({
+            "id": 1, "title": "Habits of Australian Marsupials", "author": "Marlee Hawkins", })
     db["books"].enable_fts(["title", "author"])
     assert not db["books"].triggers
     assert db["books_fts"].columns_dict.keys() == {"title", "author"}
@@ -404,14 +398,8 @@ def test_enable_fts_replace(kwargs):
 def test_enable_fts_replace_does_nothing_if_args_the_same():
     queries = []
     db = Database(memory=True, tracer=lambda sql, params: queries.append((sql, params)))
-    db["books"].insert(
-        {
-            "id": 1,
-            "title": "Habits of Australian Marsupials",
-            "author": "Marlee Hawkins",
-        },
-        pk="id",
-    )
+    db.table("books", pk="id").insert({
+            "id": 1, "title": "Habits of Australian Marsupials", "author": "Marlee Hawkins", })
     db["books"].enable_fts(["title", "author"], create_triggers=True)
     queries.clear()
     # Running that again shouldn't run much SQL:

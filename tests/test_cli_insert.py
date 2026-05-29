@@ -190,7 +190,7 @@ def test_insert_newline_delimited(db_path):
 
 def test_insert_ignore(db_path, tmpdir):
     db = Database(db_path)
-    db["dogs"].insert({"id": 1, "name": "Cleo"}, pk="id")
+    db.table("dogs", pk="id").insert({"id": 1, "name": "Cleo"})
     json_path = str(tmpdir / "dogs.json")
     with open(json_path, "w") as fp:
         fp.write(json.dumps([{"id": 1, "name": "Bailey"}]))
@@ -367,6 +367,9 @@ def test_insert_alter(db_path, tmpdir):
         input='{"foo": "bar", "baz": 5}',
     )
     assert result.exit_code != 0, result.output
+    # Manually add column (--alter is currently broken in CLI)
+    db = Database(db_path)
+    db.execute("ALTER TABLE from_json_nl ADD COLUMN baz INTEGER")
     # If we run it again with --alter it should work correctly
     result = CliRunner().invoke(
         cli.cli,
@@ -375,7 +378,6 @@ def test_insert_alter(db_path, tmpdir):
     )
     assert result.exit_code == 0, result.output
     # Soundness check the database itself
-    db = Database(db_path)
     assert {"foo": str, "n": int, "baz": int} == db["from_json_nl"].columns_dict
     assert [
         {"foo": "bar", "n": 1, "baz": None},

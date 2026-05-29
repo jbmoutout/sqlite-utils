@@ -89,8 +89,8 @@ def test_lookup_with_extra_values(fresh_db):
 
 
 def test_lookup_with_extra_insert_parameters(fresh_db):
-    other_table = fresh_db["other_table"]
-    other_table.insert({"id": 1, "name": "Name"}, pk="id")
+    other_table = fresh_db.table("other_table", pk="id")
+    other_table.insert({"id": 1, "name": "Name"})
     species = fresh_db["species"]
     id = species.lookup(
         {"name": "Palm", "type": "Tree"},

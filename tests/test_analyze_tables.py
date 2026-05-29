@@ -7,20 +7,9 @@ import sqlite3
 
 @pytest.fixture
 def db_to_analyze(fresh_db):
-    stuff = fresh_db["stuff"]
-    stuff.insert_all(
-        [
-            {"id": 1, "owner": "Terryterryterry", "size": 5},
-            {"id": 2, "owner": "Joan", "size": 4},
-            {"id": 3, "owner": "Kumar", "size": 5},
-            {"id": 4, "owner": "Anne", "size": 5},
-            {"id": 5, "owner": "Terryterryterry", "size": 5},
-            {"id": 6, "owner": "Joan", "size": 4},
-            {"id": 7, "owner": "Kumar", "size": 5},
-            {"id": 8, "owner": "Joan", "size": 4},
-        ],
-        pk="id",
-    )
+    stuff = fresh_db.table("stuff", pk="id")
+    stuff.insert_all([
+            {"id": 1, "owner": "Terryterryterry", "size": 5}, {"id": 2, "owner": "Joan", "size": 4}, {"id": 3, "owner": "Kumar", "size": 5}, {"id": 4, "owner": "Anne", "size": 5}, {"id": 5, "owner": "Terryterryterry", "size": 5}, {"id": 6, "owner": "Joan", "size": 4}, {"id": 7, "owner": "Kumar", "size": 5}, {"id": 8, "owner": "Joan", "size": 4}, ])
     return fresh_db
 
 

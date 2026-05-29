@@ -6,15 +6,8 @@ import pytest
 
 @pytest.fixture
 def dates_db(fresh_db):
-    fresh_db["example"].insert_all(
-        [
-            {"id": 1, "dt": "5th October 2019 12:04"},
-            {"id": 2, "dt": "6th October 2019 00:05:06"},
-            {"id": 3, "dt": ""},
-            {"id": 4, "dt": None},
-        ],
-        pk="id",
-    )
+    fresh_db.table("example", pk="id").insert_all([
+            {"id": 1, "dt": "5th October 2019 12:04"}, {"id": 2, "dt": "6th October 2019 00:05:06"}, {"id": 3, "dt": ""}, {"id": 4, "dt": None}, ])
     return fresh_db
 
 
@@ -48,12 +41,8 @@ def test_parsedatetime(dates_db):
     ),
 )
 def test_dayfirst_yearfirst(fresh_db, recipe, kwargs, expected):
-    fresh_db["example"].insert_all(
-        [
-            {"id": 1, "dt": "03/04/05"},
-        ],
-        pk="id",
-    )
+    fresh_db.table("example", pk="id").insert_all([
+            {"id": 1, "dt": "03/04/05"}, ])
     fresh_db["example"].convert(
         "dt", lambda value: getattr(recipes, recipe)(value, **kwargs)
     )
@@ -66,12 +55,8 @@ def test_dayfirst_yearfirst(fresh_db, recipe, kwargs, expected):
 @pytest.mark.parametrize("fn", ("parsedate", "parsedatetime"))
 def test_dateparse_errors_raises(fresh_db, fn):
     """Test that invalid dates raise errors when errors=None"""
-    fresh_db["example"].insert_all(
-        [
-            {"id": 1, "dt": "invalid"},
-        ],
-        pk="id",
-    )
+    fresh_db.table("example", pk="id").insert_all([
+            {"id": 1, "dt": "invalid"}, ])
     # Exception in SQLite callback surfaces as OperationalError
     with pytest.raises(sqlite3.OperationalError):
         fresh_db["example"].convert("dt", lambda value: getattr(recipes, fn)(value))
@@ -81,12 +66,8 @@ def test_dateparse_errors_raises(fresh_db, fn):
 @pytest.mark.parametrize("errors", (recipes.SET_NULL, recipes.IGNORE))
 def test_dateparse_errors_handled(fresh_db, fn, errors):
     """Test error handling modes for invalid dates"""
-    fresh_db["example"].insert_all(
-        [
-            {"id": 1, "dt": "invalid"},
-        ],
-        pk="id",
-    )
+    fresh_db.table("example", pk="id").insert_all([
+            {"id": 1, "dt": "invalid"}, ])
     fresh_db["example"].convert(
         "dt", lambda value: getattr(recipes, fn)(value, errors=errors)
     )
@@ -97,13 +78,8 @@ def test_dateparse_errors_handled(fresh_db, fn, errors):
 
 @pytest.mark.parametrize("delimiter", [None, ";", "-"])
 def test_jsonsplit(fresh_db, delimiter):
-    fresh_db["example"].insert_all(
-        [
-            {"id": 1, "tags": (delimiter or ",").join(["foo", "bar"])},
-            {"id": 2, "tags": (delimiter or ",").join(["bar", "baz"])},
-        ],
-        pk="id",
-    )
+    fresh_db.table("example", pk="id").insert_all([
+            {"id": 1, "tags": (delimiter or ",").join(["foo", "bar"])}, {"id": 2, "tags": (delimiter or ",").join(["bar", "baz"])}, ])
     if delimiter is not None:
 
         def fn(value):
@@ -128,12 +104,8 @@ def test_jsonsplit(fresh_db, delimiter):
     ),
 )
 def test_jsonsplit_type(fresh_db, type, expected):
-    fresh_db["example"].insert_all(
-        [
-            {"id": 1, "records": "1,2,3"},
-        ],
-        pk="id",
-    )
+    fresh_db.table("example", pk="id").insert_all([
+            {"id": 1, "records": "1, 2, 3"}, ])
     if type is not None:
 
         def fn(value):
