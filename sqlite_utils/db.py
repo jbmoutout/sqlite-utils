@@ -3212,10 +3212,11 @@ class Table(Queryable):
             strict=self.value_or_default("strict", strict),
             truncate=truncate,
             analyze=analyze,
+            table_exists=self.exists(),
         )
-        from .ingest import Ingest, UpsertIngest
+        from .ingest import InsertIngest, UpsertIngest
 
-        cls = UpsertIngest if upsert else Ingest
+        cls = UpsertIngest if upsert else InsertIngest
         return cls(self, records, **resolved).run()
 
     def upsert(

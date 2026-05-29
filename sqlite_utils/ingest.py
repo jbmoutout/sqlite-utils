@@ -35,7 +35,11 @@ SQLITE_MAX_VARS = 999
 
 
 class Ingest:
-    """Base ingest pipeline. Handles INSERT (with OR IGNORE / OR REPLACE)."""
+    """Base ingest pipeline. Holds shared orchestration and record handling.
+
+    Subclasses override ``_build_queries`` to provide the conflict-resolution
+    strategy. Never instantiated directly — use ``InsertIngest`` or ``UpsertIngest``.
+    """
 
     _upsert = False
 
@@ -73,6 +77,7 @@ class Ingest:
         strict = self._config.get("strict", False)
         truncate = self._config.get("truncate", False)
         analyze = self._config.get("analyze", False)
+        table_exists = self._config.get("table_exists", True)
 
         extracts = resolve_extracts(extracts)
 
@@ -121,7 +126,7 @@ class Ingest:
         self.table.last_rowid = None
         self.table.last_pk = None
 
-        if truncate and self.table.exists():
+        if truncate and table_exists:
             self.db.execute("DELETE FROM {};".format(quote_identifier(self.table.name)))
 
         num_records_processed = 0
@@ -133,7 +138,7 @@ class Ingest:
             num_records_processed += len(chunk)
 
             if first:
-                if not self.table.exists():
+                if not table_exists:
                     if list_mode:
                         chunk_as_dicts = [dict(zip(column_names, row)) for row in chunk]
                         column_types = suggest_column_types(chunk_as_dicts)
@@ -157,6 +162,7 @@ class Ingest:
                         extracts=extracts,
                         strict=strict,
                     )
+                    table_exists = True
                 if list_mode:
                     all_columns = list(column_names)
                     if hash_id:
@@ -302,7 +308,7 @@ class Ingest:
         return result
 
     # ------------------------------------------------------------------
-    # Record flattening (shared between Ingest and UpsertIngest)
+    # Record flattening (shared between InsertIngest and UpsertIngest)
     # ------------------------------------------------------------------
     def _flatten_records(
         self,
@@ -358,7 +364,7 @@ class Ingest:
         return values
 
     # ------------------------------------------------------------------
-    # SQL generation — overridden by UpsertIngest
+    # SQL generation — overridden by subclasses
     # ------------------------------------------------------------------
     def _build_queries(
         self,
@@ -375,37 +381,7 @@ class Ingest:
         ignore: bool,
         replace: bool,
     ) -> List:
-        from .db import quote_identifier
-
-        values = self._flatten_records(
-            chunk,
-            all_columns,
-            list_mode,
-            hash_id,
-            hash_id_columns,
-            extracts,
-        )
-
-        columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
-        placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
-        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
-        flat_params = list(itertools.chain.from_iterable(values))
-
-        if replace:
-            sql = (
-                f"INSERT OR REPLACE INTO {quote_identifier(self.table.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        or_ignore = ""
-        if ignore:
-            or_ignore = " OR IGNORE"
-        sql = (
-            f"INSERT{or_ignore} INTO {quote_identifier(self.table.name)} "
-            f"({columns_sql}) VALUES {row_placeholders_sql}"
-        )
-        return [(sql, flat_params)]
+        raise NotImplementedError
 
     # ------------------------------------------------------------------
     # last_pk side-channel
@@ -457,6 +433,57 @@ class Ingest:
                         if isinstance(pk, str)
                         else tuple(first_record_dict[p] for p in pk)
                     )
+
+
+class InsertIngest(Ingest):
+    """Ingest pipeline for INSERT (with OR IGNORE / OR REPLACE)."""
+
+    def _build_queries(
+        self,
+        chunk: List[Any],
+        all_columns: List[str],
+        list_mode: bool,
+        hash_id: Optional[str],
+        hash_id_columns: Optional[Iterable[str]],
+        extracts: Dict[str, str],
+        conversions: Dict[str, str],
+        num_records_processed: int,
+        pk: Any,
+        not_null: Optional[Iterable[str]],
+        ignore: bool,
+        replace: bool,
+    ) -> List:
+        from .db import quote_identifier
+
+        values = self._flatten_records(
+            chunk,
+            all_columns,
+            list_mode,
+            hash_id,
+            hash_id_columns,
+            extracts,
+        )
+
+        columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
+        placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
+        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
+        flat_params = list(itertools.chain.from_iterable(values))
+
+        if replace:
+            sql = (
+                f"INSERT OR REPLACE INTO {quote_identifier(self.table.name)} "
+                f"({columns_sql}) VALUES {row_placeholders_sql}"
+            )
+            return [(sql, flat_params)]
+
+        or_ignore = ""
+        if ignore:
+            or_ignore = " OR IGNORE"
+        sql = (
+            f"INSERT{or_ignore} INTO {quote_identifier(self.table.name)} "
+            f"({columns_sql}) VALUES {row_placeholders_sql}"
+        )
+        return [(sql, flat_params)]
 
 
 class UpsertIngest(Ingest):
