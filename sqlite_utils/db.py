@@ -1,6 +1,4 @@
 from .utils import (
-    chunks,
-    hash_record,
     sqlite3,
     OperationalError,
     suggest_column_types,
@@ -17,7 +15,6 @@ import datetime
 import decimal
 import importlib
 import inspect
-import itertools
 import json
 import os
 import pathlib
@@ -3079,269 +3076,6 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
-    def build_insert_queries_and_params(
-        self,
-        extracts,
-        chunk,
-        all_columns,
-        hash_id,
-        hash_id_columns,
-        upsert,
-        pk,
-        not_null,
-        conversions,
-        num_records_processed,
-        replace,
-        ignore,
-        list_mode=False,
-    ):
-        """
-        Given a list ``chunk`` of records that should be written to *this* table,
-        return a list of ``(sql, parameters)`` 2-tuples which, when executed in
-        order, perform the desired INSERT / UPSERT / REPLACE operation.
-        """
-        if hash_id_columns and hash_id is None:
-            hash_id = "id"
-
-        extracts = resolve_extracts(extracts)
-
-        # Build a row-list ready for executemany-style flattening
-        values = []
-
-        if list_mode:
-            # In list mode, records are already lists of values
-            num_columns = len(all_columns)
-            has_extracts = bool(extracts)
-            for record in chunk:
-                # Pad short records with None, truncate long ones
-                record_len = len(record)
-                if record_len < num_columns:
-                    record_values = [jsonify_if_needed(v) for v in record] + [None] * (
-                        num_columns - record_len
-                    )
-                else:
-                    record_values = [jsonify_if_needed(v) for v in record[:num_columns]]
-                # Only process extracts if there are any
-                if has_extracts:
-                    for i, key in enumerate(all_columns):
-                        if key in extracts:
-                            record_values[i] = self.db.table(extracts[key]).lookup(
-                                {"value": record_values[i]}
-                            )
-                values.append(record_values)
-        else:
-            # Dict mode: original logic
-            for record in chunk:
-                record_values = []
-                for key in all_columns:
-                    value = jsonify_if_needed(
-                        record.get(
-                            key,
-                            (
-                                None
-                                if key != hash_id
-                                else hash_record(record, hash_id_columns)
-                            ),
-                        )
-                    )
-                    if key in extracts:
-                        extract_table = extracts[key]
-                        value = self.db.table(extract_table).lookup({"value": value})
-                    record_values.append(value)
-                values.append(record_values)
-
-        columns_sql = ", ".join(quote_identifier(c) for c in all_columns)
-        placeholder_expr = ", ".join(conversions.get(c, "?") for c in all_columns)
-        row_placeholders_sql = ", ".join(f"({placeholder_expr})" for _ in values)
-        flat_params = list(itertools.chain.from_iterable(values))
-
-        # replace=True mean INSERT OR REPLACE INTO
-        if replace:
-            sql = (
-                f"INSERT OR REPLACE INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # If not an upsert it's an INSERT, maybe with OR IGNORE
-        if not upsert:
-            or_ignore = ""
-            if ignore:
-                or_ignore = " OR IGNORE"
-            sql = (
-                f"INSERT{or_ignore} INTO {quote_identifier(self.name)} "
-                f"({columns_sql}) VALUES {row_placeholders_sql}"
-            )
-            return [(sql, flat_params)]
-
-        # Everything from here on is for upsert=True
-        pk_cols = [pk] if isinstance(pk, str) else list(pk)
-        non_pk_cols = [c for c in all_columns if c not in pk_cols]
-        conflict_sql = ", ".join(quote_identifier(c) for c in pk_cols)
-
-        if self.db.supports_on_conflict and not self.db.use_old_upsert:
-            if non_pk_cols:
-                # DO UPDATE
-                assignments = []
-                for c in non_pk_cols:
-                    c_quoted = quote_identifier(c)
-                    if c in conversions:
-                        assignments.append(
-                            f"{c_quoted} = {conversions[c].replace('?', f'excluded.{c_quoted}')}"
-                        )
-                    else:
-                        assignments.append(f"{c_quoted} = excluded.{c_quoted}")
-                do_clause = "DO UPDATE SET " + ", ".join(assignments)
-            else:
-                # All columns are in the PK – nothing to update.
-                do_clause = "DO NOTHING"
-
-            sql = (
-                f"INSERT INTO {quote_identifier(self.name)} ({columns_sql}) "
-                f"VALUES {row_placeholders_sql} "
-                f"ON CONFLICT({conflict_sql}) {do_clause}"
-            )
-            return [(sql, flat_params)]
-
-        # At this point we need compatibility UPSERT for SQLite < 3.24.0
-        # (INSERT OR IGNORE + second UPDATE stage)
-        queries_and_params = []
-        if isinstance(pk, str):
-            pks = [pk]
-        else:
-            pks = pk
-        self.last_pk = None
-        for record_values in values:
-            record = dict(zip(all_columns, record_values))
-            placeholders = list(pks)
-            # Need to populate not-null columns too, or INSERT OR IGNORE ignores
-            # them since it ignores the resulting integrity errors
-            if not_null:
-                placeholders.extend(not_null)
-            sql = (
-                "INSERT OR IGNORE INTO {table}({cols}) VALUES({placeholders});".format(
-                    table=quote_identifier(self.name),
-                    cols=", ".join([quote_identifier(p) for p in placeholders]),
-                    placeholders=", ".join(["?" for p in placeholders]),
-                )
-            )
-            queries_and_params.append(
-                (sql, [record[col] for col in pks] + ["" for _ in (not_null or [])])
-            )
-            # UPDATE "book" SET "name" = 'Programming' WHERE "id" = 1001;
-            set_cols = [col for col in all_columns if col not in pks]
-            if set_cols:
-                sql2 = "UPDATE {} SET {pairs} WHERE {wheres}".format(
-                    quote_identifier(self.name),
-                    pairs=", ".join(
-                        "{} = {}".format(
-                            quote_identifier(col), conversions.get(col, "?")
-                        )
-                        for col in set_cols
-                    ),
-                    wheres=" AND ".join(
-                        "{} = ?".format(quote_identifier(pk)) for pk in pks
-                    ),
-                )
-                queries_and_params.append(
-                    (
-                        sql2,
-                        [record[col] for col in set_cols] + [record[pk] for pk in pks],
-                    )
-                )
-            # We can populate .last_pk right here
-            if num_records_processed == 1:
-                pk_values = tuple(record[pk] for pk in pks)
-                if len(pk_values) == 1:
-                    self.last_pk = pk_values[0]
-                else:
-                    self.last_pk = pk_values
-        return queries_and_params
-
-    def insert_chunk(
-        self,
-        alter,
-        extracts,
-        chunk,
-        all_columns,
-        hash_id,
-        hash_id_columns,
-        upsert,
-        pk,
-        not_null,
-        conversions,
-        num_records_processed,
-        replace,
-        ignore,
-        list_mode=False,
-    ) -> Optional[sqlite3.Cursor]:
-        queries_and_params = self.build_insert_queries_and_params(
-            extracts,
-            chunk,
-            all_columns,
-            hash_id,
-            hash_id_columns,
-            upsert,
-            pk,
-            not_null,
-            conversions,
-            num_records_processed,
-            replace,
-            ignore,
-            list_mode,
-        )
-        result = None
-        with self.db.conn:
-            for query, params in queries_and_params:
-                try:
-                    result = self.db.execute(query, params)
-                except OperationalError as e:
-                    if alter and (" column" in e.args[0]):
-                        # Attempt to add any missing columns, then try again
-                        self.add_missing_columns(chunk)
-                        result = self.db.execute(query, params)
-                    elif e.args[0] == "too many SQL variables":
-                        first_half = chunk[: len(chunk) // 2]
-                        second_half = chunk[len(chunk) // 2 :]
-
-                        self.insert_chunk(
-                            alter,
-                            extracts,
-                            first_half,
-                            all_columns,
-                            hash_id,
-                            hash_id_columns,
-                            upsert,
-                            pk,
-                            not_null,
-                            conversions,
-                            num_records_processed,
-                            replace,
-                            ignore,
-                            list_mode,
-                        )
-
-                        result = self.insert_chunk(
-                            alter,
-                            extracts,
-                            second_half,
-                            all_columns,
-                            hash_id,
-                            hash_id_columns,
-                            upsert,
-                            pk,
-                            not_null,
-                            conversions,
-                            num_records_processed,
-                            replace,
-                            ignore,
-                            list_mode,
-                        )
-
-                    else:
-                        raise
-        return result
-
     def insert(
         self,
         record: Dict[str, Any],
@@ -3442,210 +3176,47 @@ class Table(Queryable):
 
         Use ``analyze=True`` to run ``ANALYZE`` after the insert has completed.
         """
-        pk = self.value_or_default("pk", pk)
-        foreign_keys = self.value_or_default("foreign_keys", foreign_keys)
-        column_order = self.value_or_default("column_order", column_order)
-        not_null = self.value_or_default("not_null", not_null)
-        defaults = self.value_or_default("defaults", defaults)
-        batch_size = self.value_or_default("batch_size", batch_size)
-        hash_id = self.value_or_default("hash_id", hash_id)
-        hash_id_columns = self.value_or_default("hash_id_columns", hash_id_columns)
-        alter = self.value_or_default("alter", alter)
-        ignore = self.value_or_default("ignore", ignore)
-        replace = self.value_or_default("replace", replace)
-        extracts = self.value_or_default("extracts", extracts)
-        conversions = self.value_or_default("conversions", conversions) or {}
-        columns = self.value_or_default("columns", columns)
-        strict = self.value_or_default("strict", strict)
-
-        if hash_id_columns and hash_id is None:
-            hash_id = "id"
-
-        if upsert and (not pk and not hash_id):
-            raise PrimaryKeyRequired("upsert() requires a pk")
-
-        assert not (hash_id and pk), "Use either pk= or hash_id="
-        if hash_id_columns and (hash_id is None):
-            hash_id = "id"
-        if hash_id:
-            pk = hash_id
-
+        # Resolve DEFAULT sentinels before delegating to Ingest
+        resolved_pk = self.value_or_default("pk", pk)
+        resolved_hash_id = self.value_or_default("hash_id", hash_id)
+        resolved_hash_id_columns = self.value_or_default(
+            "hash_id_columns", hash_id_columns
+        )
+        if resolved_hash_id_columns and resolved_hash_id is None:
+            resolved_hash_id = "id"
+        assert not (resolved_hash_id and resolved_pk), "Use either pk= or hash_id="
+        if resolved_hash_id_columns and (resolved_hash_id is None):
+            resolved_hash_id = "id"
+        if resolved_hash_id:
+            resolved_pk = resolved_hash_id
         assert not (
-            ignore and replace
+            self.value_or_default("ignore", ignore)
+            and self.value_or_default("replace", replace)
         ), "Use either ignore=True or replace=True, not both"
-        all_columns = []
-        first = True
-        num_records_processed = 0
 
-        # Detect if we're using list-based iteration or dict-based iteration
-        list_mode = False
-        column_names: List[str] = []
+        resolved = dict(
+            pk=resolved_pk,
+            hash_id=resolved_hash_id,
+            hash_id_columns=resolved_hash_id_columns,
+            foreign_keys=self.value_or_default("foreign_keys", foreign_keys),
+            column_order=self.value_or_default("column_order", column_order),
+            not_null=self.value_or_default("not_null", not_null),
+            defaults=self.value_or_default("defaults", defaults),
+            batch_size=self.value_or_default("batch_size", batch_size),
+            alter=self.value_or_default("alter", alter),
+            ignore=self.value_or_default("ignore", ignore),
+            replace=self.value_or_default("replace", replace),
+            extracts=self.value_or_default("extracts", extracts),
+            conversions=self.value_or_default("conversions", conversions),
+            columns=self.value_or_default("columns", columns),
+            strict=self.value_or_default("strict", strict),
+            truncate=truncate,
+            analyze=analyze,
+        )
+        from .ingest import Ingest, UpsertIngest
 
-        # Fix up any records with square braces in the column names (only for dict mode)
-        # We'll handle this differently for list mode
-        records_iter = iter(records)
-
-        # Peek at first record to determine mode:
-        try:
-            first_record = next(records_iter)
-        except StopIteration:
-            return self  # It was an empty list
-
-        # Check if this is list mode or dict mode
-        if isinstance(first_record, (list, tuple)):
-            # List/tuple mode: first record should be column names
-            list_mode = True
-            if not all(isinstance(col, str) for col in first_record):
-                raise ValueError(
-                    "When using list-based iteration, the first yielded value must be a list of column name strings"
-                )
-            column_names = cast(List[str], list(first_record))
-            all_columns = column_names
-            num_columns = len(column_names)
-            # Get the actual first data record
-            try:
-                first_record = next(records_iter)
-            except StopIteration:
-                return self  # Only headers, no data
-            if not isinstance(first_record, (list, tuple)):
-                raise ValueError(
-                    "After column names list, all subsequent records must also be lists"
-                )
-        else:
-            # Dict mode: traditional behavior
-            records_iter = itertools.chain([first_record], records_iter)
-            try:
-                first_record = next(records_iter)
-            except StopIteration:
-                return self
-            first_record = cast(Dict[str, Any], first_record)
-            num_columns = len(first_record.keys())
-
-        assert (
-            num_columns <= SQLITE_MAX_VARS
-        ), "Rows can have a maximum of {} columns".format(SQLITE_MAX_VARS)
-        batch_size = max(1, min(batch_size, SQLITE_MAX_VARS // num_columns))
-        self.last_rowid = None
-        self.last_pk = None
-        if truncate and self.exists():
-            self.db.execute("DELETE FROM {};".format(quote_identifier(self.name)))
-        result = None
-        for chunk in chunks(itertools.chain([first_record], records_iter), batch_size):
-            chunk = list(chunk)
-            num_records_processed += len(chunk)
-            if first:
-                if not self.exists():
-                    # Use the first batch to derive the table names
-                    if list_mode:
-                        # Convert list records to dicts for type detection
-                        chunk_as_dicts = [dict(zip(column_names, row)) for row in chunk]
-                        column_types = suggest_column_types(chunk_as_dicts)
-                    else:
-                        dict_chunk = cast(List[Dict[str, Any]], chunk)
-                        column_types = suggest_column_types(dict_chunk)
-                    if extracts:
-                        for col in extracts:
-                            if col in column_types:
-                                column_types[col] = (
-                                    int  # This will be an integer foreign key
-                                )
-                    column_types.update(columns or {})
-                    self.create(
-                        column_types,
-                        pk,
-                        foreign_keys,
-                        column_order=column_order,
-                        not_null=not_null,
-                        defaults=defaults,
-                        hash_id=hash_id,
-                        hash_id_columns=hash_id_columns,
-                        extracts=extracts,
-                        strict=strict,
-                    )
-                if list_mode:
-                    # In list mode, columns are already known
-                    all_columns = list(column_names)
-                    if hash_id:
-                        all_columns.insert(0, hash_id)
-                else:
-                    all_columns_set: Set[str] = set()
-                    for record in cast(List[Dict[str, Any]], chunk):
-                        all_columns_set.update(record.keys())
-                    all_columns = list(sorted(all_columns_set))
-                    if hash_id:
-                        all_columns.insert(0, hash_id)
-            else:
-                if not list_mode:
-                    for record in cast(List[Dict[str, Any]], chunk):
-                        all_columns += [
-                            column for column in record if column not in all_columns
-                        ]
-
-            first = False
-
-            result = self.insert_chunk(
-                alter,
-                extracts,
-                chunk,
-                all_columns,
-                hash_id,
-                hash_id_columns,
-                upsert,
-                pk,
-                not_null,
-                conversions,
-                num_records_processed,
-                replace,
-                ignore,
-                list_mode,
-            )
-
-        # If we only handled a single row populate self.last_pk
-        if num_records_processed == 1:
-            # For an insert we need to use result.lastrowid
-            if not upsert and result is not None:
-                self.last_rowid = result.lastrowid
-                if (hash_id or pk) and self.last_rowid:
-                    # Set self.last_pk to the pk(s) for that rowid
-                    row = list(self.rows_where("rowid = ?", [self.last_rowid]))[0]
-                    if hash_id:
-                        self.last_pk = row[hash_id]
-                    elif isinstance(pk, str):
-                        self.last_pk = row[pk]
-                    else:
-                        self.last_pk = tuple(row[p] for p in pk)
-                else:
-                    self.last_pk = self.last_rowid
-            else:
-                # For an upsert use first_record from earlier
-                if list_mode:
-                    # In list mode, look up pk value by column index
-                    first_record_list = cast(Sequence[Any], first_record)
-                    if hash_id:
-                        # hash_id not supported in list mode for last_pk
-                        pass
-                    elif isinstance(pk, str):
-                        pk_index = column_names.index(pk)
-                        self.last_pk = first_record_list[pk_index]
-                    else:
-                        self.last_pk = tuple(
-                            first_record_list[column_names.index(p)] for p in pk
-                        )
-                else:
-                    first_record_dict = cast(Dict[str, Any], first_record)
-                    if hash_id:
-                        self.last_pk = hash_record(first_record_dict, hash_id_columns)
-                    else:
-                        self.last_pk = (
-                            first_record_dict[pk]
-                            if isinstance(pk, str)
-                            else tuple(first_record_dict[p] for p in pk)
-                        )
-
-        if analyze:
-            self.analyze()
-
-        return self
+        cls = UpsertIngest if upsert else Ingest
+        return cls(self, records, **resolved).run()
 
     def upsert(
         self,
