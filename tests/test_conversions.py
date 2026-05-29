@@ -11,16 +11,16 @@ def test_insert_all_conversion(fresh_db):
 
 
 def test_upsert_conversion(fresh_db):
-    table = fresh_db.table("table", pk="id")
-    table.upsert({"id": 1, "foo": "bar"}, conversions={"foo": "upper(?)"})
+    table = fresh_db.table("table", pk="id", alter=True, conversions={"foo": "upper(?)", "bar": "upper(?)"})
+    table.upsert({"id": 1, "foo": "bar"})
     assert [{"id": 1, "foo": "BAR"}] == list(table.rows)
-    table.upsert({"id": 1, "bar": "baz"}, conversions={"bar": "upper(?)"}, alter=True)
+    table.upsert({"id": 1, "bar": "baz"})
     assert [{"id": 1, "foo": "BAR", "bar": "BAZ"}] == list(table.rows)
 
 
 def test_upsert_all_conversion(fresh_db):
-    table = fresh_db.table("table", pk="id")
-    table.upsert_all([{"id": 1, "foo": "bar"}], conversions={"foo": "upper(?)"})
+    table = fresh_db.table("table", pk="id", conversions={"foo": "upper(?)"})
+    table.upsert_all([{"id": 1, "foo": "bar"}])
     assert [{"id": 1, "foo": "BAR"}] == list(table.rows)
 
 

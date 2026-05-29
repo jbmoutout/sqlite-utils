@@ -566,9 +566,9 @@ def test_insert_row_alter_table(
     record = {"title": "Squirrels of the world", "author_id": 2}
     record.update(extra_data)
     if use_table_factory:
-        fresh_db.table("books").insert(record, alter=True)
+        fresh_db.table("books", alter=True).insert(record)
     else:
-        fresh_db["books"].insert(record, alter=True)
+        fresh_db.table("books", alter=True).insert(record)
     assert [
         {"name": "title", "type": "TEXT"},
         {"name": "author_id", "type": "INTEGER"},
@@ -600,13 +600,13 @@ def test_insert_replace_rows_alter_table(fresh_db, use_table_factory):
         },
     ]
     if use_table_factory:
-        table = fresh_db.table("books", pk="id")
+        table = fresh_db.table("books", pk="id", alter=True)
         table.insert(first_row)
-        table.insert_all(next_rows, replace=True, alter=True)
+        table.insert_all(next_rows, replace=True)
     else:
-        table = fresh_db.table("books", pk="id")
+        table = fresh_db.table("books", pk="id", alter=True)
         table.insert(first_row)
-        table.insert_all(next_rows, replace=True, alter=True)
+        table.insert_all(next_rows, replace=True)
     assert {
         "author_id": int,
         "id": int,
@@ -650,7 +650,7 @@ def test_insert_all_with_extra_columns_in_later_chunks(fresh_db):
         {"record": "Record 3"},
         {"record": "Record 4", "extra": 1},
     ]
-    fresh_db.table("t").insert_all(chunk, batch_size=2, alter=True)
+    fresh_db.table("t", alter=True).insert_all(chunk, batch_size=2)
     assert list(fresh_db["t"].rows) == [
         {"record": "Record 1", "extra": None},
         {"record": "Record 2", "extra": None},
@@ -709,7 +709,7 @@ def test_columns_not_in_first_record_should_not_cause_batch_to_be_too_large(fres
         ],
     ]
     try:
-        fresh_db.table("too_many_columns").insert_all(records, batch_size=batch_size, alter=True)
+        fresh_db.table("too_many_columns", alter=True).insert_all(records, batch_size=batch_size)
     except sqlite3.OperationalError:
         raise
 
@@ -902,8 +902,8 @@ def test_insert_thousands_raises_exception_with_extra_columns_after_first_100(fr
 
 def test_insert_thousands_adds_extra_columns_after_first_100_with_alter(fresh_db):
     # https://github.com/simonw/sqlite-utils/issues/139
-    fresh_db.table("test").insert_all([{"i": i, "word": "word_{}".format(i)} for i in range(100)]
-        + [{"i": 101, "extra": "Should trigger ALTER"}], alter=True)
+    fresh_db.table("test", alter=True).insert_all([{"i": i, "word": "word_{}".format(i)} for i in range(100)]
+        + [{"i": 101, "extra": "Should trigger ALTER"}])
     rows = list(fresh_db.query("select * from test where i = 101"))
     assert rows == [{"i": 101, "word": None, "extra": "Should trigger ALTER"}]
 

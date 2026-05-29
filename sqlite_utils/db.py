@@ -3340,8 +3340,6 @@ class Table(Queryable):
         record: Dict[str, Any],
         ignore: bool = False,
         replace: bool = False,
-        alter: bool = False,
-        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Insert a single record into the table. The table will be created with a schema that matches
@@ -3352,16 +3350,11 @@ class Table(Queryable):
         :param record: Dictionary record to be inserted
         :param ignore: If a record already exists with this primary key, ignore this insert.
         :param replace: If a record already exists with this primary key, replace it with this new record.
-        :param alter: If True, alter the table to add any missing columns automatically.
-        :param conversions: Dictionary specifying SQL conversion functions to be applied to the data
-          while it is being inserted, for example ``{"name": "upper(?)"}``.
         """
         return self.insert_all(
             [record],
             ignore=ignore,
             replace=replace,
-            alter=alter,
-            conversions=conversions,
         )
 
     def insert_all(
@@ -3376,8 +3369,6 @@ class Table(Queryable):
         analyze: bool = False,
         upsert: bool = False,
         batch_size: Optional[int] = None,
-        alter: bool = False,
-        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Like ``.insert()`` but takes a list of records and ensures that the table
@@ -3393,8 +3384,9 @@ class Table(Queryable):
         batch_size = self._batch_size if batch_size is None else batch_size
         hash_id = self._hash_id
         hash_id_columns = self._hash_id_columns
+        alter = self._alter
         extracts = self._extracts
-        conversions = self._conversions if conversions is None else conversions
+        conversions = self._conversions
         columns = self._columns_override
         strict = self._strict
 
@@ -3590,8 +3582,6 @@ class Table(Queryable):
     def upsert(
         self,
         record: Dict[str, Any],
-        alter: bool = False,
-        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Like ``.insert()`` but performs an ``UPSERT``, where records are inserted if they do
@@ -3599,7 +3589,7 @@ class Table(Queryable):
 
         See :ref:`python_api_upsert`.
         """
-        return self.upsert_all([record], alter=alter, conversions=conversions)
+        return self.upsert_all([record])
 
     def upsert_all(
         self,
@@ -3608,9 +3598,6 @@ class Table(Queryable):
             Iterable[Sequence[Any]],
         ],
         analyze: bool = False,
-        batch_size: Optional[int] = None,
-        alter: bool = False,
-        conversions: Optional[Dict[str, str]] = None,
     ) -> "Table":
         """
         Like ``.upsert()`` but can be applied to a list of records.
@@ -3619,9 +3606,6 @@ class Table(Queryable):
             records,
             analyze=analyze,
             upsert=True,
-            batch_size=batch_size,
-            alter=alter,
-            conversions=conversions,
         )
 
     def add_missing_columns(self, records: Iterable[Dict[str, Any]]) -> "Table":

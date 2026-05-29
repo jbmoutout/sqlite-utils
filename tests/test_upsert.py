@@ -6,17 +6,17 @@ import pytest
 @pytest.mark.parametrize("use_old_upsert", (False, True))
 def test_upsert(use_old_upsert):
     db = Database(memory=True, use_old_upsert=use_old_upsert)
-    table = db.table("table", pk="id")
+    table = db.table("table", pk="id", alter=True)
     table.insert({"id": 1, "name": "Cleo"})
-    table.upsert({"id": 1, "age": 5}, alter=True)
+    table.upsert({"id": 1, "age": 5})
     assert list(table.rows) == [{"id": 1, "name": "Cleo", "age": 5}]
     assert table.last_pk == 1
 
 
 def test_upsert_all(fresh_db):
-    table = fresh_db.table("table", pk="id")
+    table = fresh_db.table("table", pk="id", alter=True)
     table.upsert_all([{"id": 1, "name": "Cleo"}, {"id": 2, "name": "Nixie"}])
-    table.upsert_all([{"id": 1, "age": 5}, {"id": 2, "age": 5}], alter=True)
+    table.upsert_all([{"id": 1, "age": 5}, {"id": 2, "age": 5}])
     assert list(table.rows) == [
         {"id": 1, "name": "Cleo", "age": 5},
         {"id": 2, "name": "Nixie", "age": 5},
