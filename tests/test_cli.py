@@ -2411,9 +2411,7 @@ def test_integer_overflow_error(tmpdir):
     )
     assert result.exit_code == 1
     assert result.output == (
-        "Error: Python int too large to convert to SQLite INTEGER\n\n"
-        'sql = INSERT INTO "items" ("bignumber") VALUES (?)\n'
-        "parameters = [34223049823094832094802398430298048240]\n"
+        "Error: Python int too large to convert to SQLite INTEGER\n"
     )
 
 

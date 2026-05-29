@@ -984,26 +984,7 @@ def _insert_upsert_error_handler(e):
                 e.args[0]
             )
         )
-    variables = _find_variables(e.__traceback__, ["sql", "parameters"])
-    if "sql" in variables and "parameters" in variables:
-        raise click.ClickException(
-            "{}\n\nsql = {}\nparameters = {}".format(
-                str(e), variables["sql"], variables["parameters"]
-            )
-        )
-    raise
-
-
-def _find_variables(tb, vars):
-    to_find = list(vars)
-    found = {}
-    for var in to_find:
-        if var in tb.tb_frame.f_locals:
-            vars.remove(var)
-            found[var] = tb.tb_frame.f_locals[var]
-    if vars and tb.tb_next:
-        found.update(_find_variables(tb.tb_next, vars))
-    return found
+    raise click.ClickException(str(e))
 
 
 @cli.command()
