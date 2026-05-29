@@ -30,12 +30,10 @@ import tabulate
 from .utils import (
     OperationalError,
     _compile_code,
-    chunks,
     file_progress,
     find_spatialite,
     flatten as _flatten,
     sqlite3,
-    decode_base64_values,
     progressbar,
     rows_from_file,
     Format,
@@ -1033,7 +1031,8 @@ def insert_upsert_implementation(
     else:
         decoded_buffer = io.TextIOWrapper(file, encoding=encoding)
 
-    tracker = None
+    # Track whether convert was applied in CLI (for lines/text modes)
+    has_cli_convert = False
     with file_progress(decoded_buffer, silent=silent) as decoded:
         if csv or tsv:
             if sniff:
@@ -1064,14 +1063,31 @@ def insert_upsert_implementation(
                 )
             else:
                 docs = (dict(zip(headers, row)) for row in reader)
-            # detect_types is now the default, unless --no-detect-types is passed
-            if not no_detect_types:
-                tracker = TypeTracker()
-                docs = tracker.wrap(docs)
+            use_detect_types = not no_detect_types
         elif lines:
             docs = ({"line": line.strip()} for line in decoded)
+            use_detect_types = False
+            if convert:
+                has_cli_convert = True
+                fn = _compile_code(convert, imports, variable="line")
+                docs = (fn(doc["line"]) for doc in docs)
         elif text:
             docs = ({"text": decoded.read()},)
+            use_detect_types = False
+            if convert:
+                has_cli_convert = True
+                fn = _compile_code(convert, imports, variable="text")
+                text_value = list(docs)[0]["text"]
+                fn_return = fn(text_value)
+                if isinstance(fn_return, dict):
+                    docs = [fn_return]
+                else:
+                    try:
+                        docs = iter(fn_return)
+                    except TypeError:
+                        raise click.ClickException(
+                            "--convert must return dict or iterator"
+                        )
         else:
             try:
                 if nl:
@@ -1086,103 +1102,75 @@ def insert_upsert_implementation(
                         ex
                     )
                 )
-            if flatten:
-                docs = (_flatten(doc) for doc in docs)
+            use_detect_types = False  # JSON/NL uses suggest_column_types internally
 
-        if stop_after:
-            docs = itertools.islice(docs, stop_after)
-
-        if convert:
-            variable = "row"
-            if lines:
-                variable = "line"
-            elif text:
-                variable = "text"
-            fn = _compile_code(convert, imports, variable=variable)
-            if lines:
-                docs = (fn(doc["line"]) for doc in docs)
-            elif text:
-                # Special case: this is allowed to be an iterable
-                text_value = list(docs)[0]["text"]
-                fn_return = fn(text_value)
-                if isinstance(fn_return, dict):
-                    docs = [fn_return]
-                else:
-                    try:
-                        docs = iter(fn_return)
-                    except TypeError:
-                        raise click.ClickException(
-                            "--convert must return dict or iterator"
-                        )
-            else:
-                docs = (fn(doc) or doc for doc in docs)
-
-        extra_kwargs = {
-            "ignore": ignore,
-            "replace": replace,
-            "truncate": truncate,
-            "analyze": analyze,
-            "strict": strict,
-        }
-        if not_null:
-            extra_kwargs["not_null"] = set(not_null)
-        if default:
-            extra_kwargs["defaults"] = dict(default)
-        if upsert:
-            extra_kwargs["upsert"] = upsert
-
-        # docs should all be dictionaries
-        docs = (verify_is_dict(doc) for doc in docs)
-
-        # Apply {"$base64": true, ...} decoding, if needed
-        docs = (decode_base64_values(doc) for doc in docs)
-
-        # For bulk_sql= we use cursor.executemany() instead
+        # Route to the Database seam — insert_records or execute_bulk
         if bulk_sql:
-            if batch_size:
-                doc_chunks = chunks(docs, batch_size)
-            else:
-                doc_chunks = [docs]
-            for doc_chunk in doc_chunks:
-                with db.conn:
-                    db.conn.cursor().executemany(bulk_sql, doc_chunk)
-            return
-
-        try:
-            db.table(table).insert_all(
-                docs, pk=pk, batch_size=batch_size, alter=alter, **extra_kwargs
+            db.execute_bulk(
+                bulk_sql,
+                docs,
+                batch_size=batch_size,
+                flatten=flatten if not has_cli_convert else False,
+                convert=(
+                    convert if not has_cli_convert and not (lines or text) else None
+                ),
+                imports=imports,
+                stop_after=stop_after,
             )
-        except Exception as e:
-            if (
-                isinstance(e, OperationalError)
-                and e.args
-                and (
-                    "has no column named" in e.args[0] or "no such column" in e.args[0]
+        else:
+            try:
+                db.insert_records(
+                    table,
+                    docs,
+                    pk=pk,
+                    batch_size=batch_size,
+                    alter=alter,
+                    upsert=upsert,
+                    ignore=ignore,
+                    replace=replace,
+                    truncate=truncate,
+                    analyze=analyze,
+                    strict=strict,
+                    not_null=not_null,
+                    defaults=default,
+                    flatten=flatten if not has_cli_convert else False,
+                    convert=(
+                        convert if not has_cli_convert and not (lines or text) else None
+                    ),
+                    imports=imports,
+                    stop_after=stop_after,
+                    detect_types=use_detect_types,
                 )
-            ):
-                raise click.ClickException(
-                    "{}\n\nTry using --alter to add additional columns".format(
-                        e.args[0]
+            except Exception as e:
+                if isinstance(e, ValueError):
+                    raise click.ClickException(str(e))
+                if (
+                    isinstance(e, OperationalError)
+                    and e.args
+                    and (
+                        "has no column named" in e.args[0]
+                        or "no such column" in e.args[0]
                     )
-                )
-            # If we can find sql= and parameters= arguments, show those
-            variables = _find_variables(e.__traceback__, ["sql", "parameters"])
-            if "sql" in variables and "parameters" in variables:
-                raise click.ClickException(
-                    "{}\n\nsql = {}\nparameters = {}".format(
-                        str(e), variables["sql"], variables["parameters"]
+                ):
+                    raise click.ClickException(
+                        "{}\n\nTry using --alter to add additional columns".format(
+                            e.args[0]
+                        )
                     )
-                )
-            else:
+                variables = _find_variables(e.__traceback__, ["sql", "parameters"])
+                if "sql" in variables and "parameters" in variables:
+                    raise click.ClickException(
+                        "{}\n\nsql = {}\nparameters = {}".format(
+                            str(e), variables["sql"], variables["parameters"]
+                        )
+                    )
                 raise
-        if tracker is not None:
-            db.table(table).transform(types=tracker.types)
 
-        # Clean up open file-like objects
-        if sniff_buffer:
-            sniff_buffer.close()
-        if decoded_buffer:
-            decoded_buffer.close()
+    # Clean up open file-like objects
+    if sniff_buffer:
+        sniff_buffer.close()
+    if decoded_buffer:
+        decoded_buffer.close()
 
 
 def _find_variables(tb, vars):
@@ -3345,14 +3333,6 @@ def json_binary(value):
         return {"$base64": True, "encoded": base64.b64encode(value).decode("latin-1")}
     else:
         raise TypeError
-
-
-def verify_is_dict(doc):
-    if not isinstance(doc, dict):
-        raise click.ClickException(
-            "Rows must all be dictionaries, got: {}".format(repr(doc)[:1000])
-        )
-    return doc
 
 
 def _load_extensions(db, load_extension):

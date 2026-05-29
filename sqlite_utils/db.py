@@ -8,6 +8,11 @@ from .utils import (
     column_affinity,
     progressbar,
     find_spatialite,
+    _compile_code,
+    TypeTracker,
+    flatten as _flatten,
+    decode_base64_values,
+    verify_is_dict,
 )
 import binascii
 from collections import namedtuple
@@ -1328,6 +1333,144 @@ class Database:
                     "conn.iterdump() not found - try pip install sqlite-dump"
                 )
 
+    def insert_records(
+        self,
+        table_name: str,
+        records: Iterable[Dict[str, Any]],
+        *,
+        pk=None,
+        batch_size: Optional[int] = None,
+        alter: bool = False,
+        upsert: bool = False,
+        ignore: bool = False,
+        replace: bool = False,
+        truncate: bool = False,
+        analyze: bool = False,
+        strict: bool = False,
+        not_null: Optional[Iterable[str]] = None,
+        defaults: Optional[Dict[str, Any]] = None,
+        flatten: bool = False,
+        convert: Optional[str] = None,
+        imports: Optional[Iterable[str]] = None,
+        stop_after: Optional[int] = None,
+        detect_types: bool = True,
+    ) -> "Table":
+        """
+        Insert records into a table, with an orchestration middleware pipeline
+        that handles type detection, data transformation, and error recovery.
+
+        :param table_name: Name of the table to insert into
+        :param records: Iterable of dictionaries representing records
+        :param pk: Primary key column(s)
+        :param batch_size: Number of records per batch
+        :param alter: Automatically add missing columns
+        :param upsert: Perform upsert instead of insert
+        :param ignore: Ignore rows with conflicting primary keys
+        :param replace: Replace rows with conflicting primary keys
+        :param truncate: Truncate the table before inserting
+        :param analyze: Run ANALYZE after inserting
+        :param strict: Create table in STRICT mode
+        :param not_null: Set of columns that should be NOT NULL
+        :param defaults: Default values for specific columns
+        :param flatten: Flatten nested dictionaries into underscored keys
+        :param convert: Python code to transform each record
+        :param imports: Import statements available to the convert code
+        :param stop_after: Stop after this many records
+        :param detect_types: Detect column types from the data (default True)
+        """
+        if flatten:
+            records = (_flatten(doc) for doc in records)
+
+        if convert:
+            fn = _compile_code(convert, imports or [], variable="row")
+            records = (fn(doc) or doc for doc in records)
+
+        if stop_after:
+            records = itertools.islice(records, stop_after)
+
+        records = (verify_is_dict(doc) for doc in records)
+
+        records = (decode_base64_values(doc) for doc in records)
+
+        table = self.table(table_name)
+
+        tracker: Optional[TypeTracker] = None
+        if detect_types:
+            tracker = TypeTracker()
+            records = tracker.wrap(records)
+
+        extra_kwargs: Dict[str, Any] = {
+            "ignore": ignore,
+            "replace": replace,
+            "truncate": truncate,
+            "analyze": analyze,
+            "strict": strict,
+        }
+        if not_null is not None:
+            extra_kwargs["not_null"] = set(not_null)
+        if defaults is not None:
+            extra_kwargs["defaults"] = dict(defaults)
+        if upsert:
+            extra_kwargs["upsert"] = upsert
+
+        table.insert_all(
+            records,
+            pk=pk,
+            batch_size=batch_size,
+            alter=alter,
+            **extra_kwargs,
+        )
+
+        if tracker is not None:
+            table.transform(types=tracker.types)
+
+        return table
+
+    def execute_bulk(
+        self,
+        sql: str,
+        records: Iterable[Dict[str, Any]],
+        *,
+        batch_size: int = 100,
+        flatten: bool = False,
+        convert: Optional[str] = None,
+        imports: Optional[Iterable[str]] = None,
+        stop_after: Optional[int] = None,
+    ) -> None:
+        """
+        Execute a parameterized SQL statement against a list of records.
+        Applies the same transformation middleware as insert_records.
+
+        :param sql: SQL template with named parameters
+        :param records: Iterable of dictionaries with parameter values
+        :param batch_size: Number of records per batch
+        :param flatten: Flatten nested dictionaries into underscored keys
+        :param convert: Python code to transform each record
+        :param imports: Import statements available to the convert code
+        :param stop_after: Stop after this many records
+        """
+        if flatten:
+            records = (_flatten(doc) for doc in records)
+
+        if convert:
+            fn = _compile_code(convert, imports or [], variable="row")
+            records = (fn(doc) or doc for doc in records)
+
+        if stop_after:
+            records = itertools.islice(records, stop_after)
+
+        records = (verify_is_dict(doc) for doc in records)
+
+        records = (decode_base64_values(doc) for doc in records)
+
+        if batch_size:
+            chunks_iter = chunks(records, batch_size)
+        else:
+            chunks_iter = [records]
+        for chunk in chunks_iter:
+            with self.conn:
+                self.conn.cursor().executemany(sql, chunk)
+
     def init_spatialite(self, path: Optional[str] = None) -> bool:
         """
         The ``init_spatialite`` method will load and initialize the SpatiaLite extension.
@@ -1344,7 +1487,7 @@ class Database:
             db = Database("mydb.db")
             db.init_spatialite(find_spatialite())
 
-        If you've installed SpatiaLite somewhere unexpected (for testing an alternate version, for example)
+        If you've installed SpatiaLite somewhere unexpected (for testing an alternative version, for example)
         you can pass in an absolute path:
 
         .. code-block:: python
