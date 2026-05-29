@@ -29,17 +29,19 @@ import csv as csv_std
 import tabulate
 from .utils import (
     OperationalError,
-    _compile_code,
     chunks,
-    file_progress,
+    decode_base64_values,
     find_spatialite,
     flatten as _flatten,
     sqlite3,
-    decode_base64_values,
     progressbar,
     rows_from_file,
     Format,
     TypeTracker,
+)
+from .cli_utils import (
+    file_progress,
+    _compile_code,
 )
 
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
