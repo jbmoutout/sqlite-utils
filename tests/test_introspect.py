@@ -172,7 +172,7 @@ def test_guess_foreign_table(fresh_db, column, expected_table_guess):
     "pk,expected", ((None, ["rowid"]), ("id", ["id"]), (["id", "id2"], ["id", "id2"]))
 )
 def test_pks(fresh_db, pk, expected):
-    fresh_db["foo"].insert_all([{"id": 1, "id2": 2}], pk=pk)
+    fresh_db.table("foo", pk=pk).insert_all([{"id": 1, "id2": 2}])
     assert expected == fresh_db["foo"].pks
 
 
@@ -280,7 +280,7 @@ def test_virtual_table_using(fresh_db, sql, expected_name, expected_using):
 
 def test_use_rowid(fresh_db):
     fresh_db["rowid_table"].insert({"name": "Cleo"})
-    fresh_db["regular_table"].insert({"id": 1, "name": "Cleo"}, pk="id")
+    fresh_db.table("regular_table", pk="id").insert({"id": 1, "name": "Cleo"})
     assert fresh_db["rowid_table"].use_rowid
     assert not fresh_db["regular_table"].use_rowid
 
@@ -316,8 +316,6 @@ def test_table_strict(fresh_db, create_table, expected_strict):
     ),
 )
 def test_table_default_values(fresh_db, value):
-    fresh_db["default_values"].insert(
-        {"nodefault": 1, "value": value}, defaults={"value": value}
-    )
+    fresh_db.table("default_values", defaults={"value": value}).insert({"nodefault": 1, "value": value})
     default_values = fresh_db["default_values"].default_values
     assert default_values == {"value": value}

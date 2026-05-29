@@ -12,20 +12,13 @@ import pytest
 )
 @pytest.mark.parametrize("use_table_factory", [True, False])
 def test_extracts(fresh_db, kwargs, expected_table, use_table_factory):
-    table_kwargs = {}
-    insert_kwargs = {}
-    if use_table_factory:
-        table_kwargs = kwargs
-    else:
-        insert_kwargs = kwargs
-    trees = fresh_db.table("Trees", **table_kwargs)
+    trees = fresh_db.table("Trees", **kwargs)
     trees.insert_all(
         [
             {"id": 1, "species_id": "Oak"},
             {"id": 2, "species_id": "Oak"},
             {"id": 3, "species_id": "Palm"},
         ],
-        **insert_kwargs,
     )
     # Should now have two tables: Trees and Species
     assert {expected_table, "Trees"} == set(fresh_db.table_names())

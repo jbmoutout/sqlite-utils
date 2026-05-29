@@ -11,13 +11,8 @@ import time
 def test_db_and_path(tmpdir):
     db_path = str(pathlib.Path(tmpdir) / "data.db")
     db = Database(db_path)
-    db["example"].insert_all(
-        [
-            {"id": 1, "name": "One"},
-            {"id": 2, "name": "Two"},
-        ],
-        pk="id",
-    )
+    db.table("example", pk="id").insert_all([
+            {"id": 1, "name": "One"}, {"id": 2, "name": "Two"}, ])
     return db, db_path
 
 

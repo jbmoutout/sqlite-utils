@@ -77,7 +77,7 @@ def test_create_table_compound_primary_key(fresh_db):
 
 @pytest.mark.parametrize("pk", ("id", ["id"]))
 def test_create_table_with_single_primary_key(fresh_db, pk):
-    fresh_db["foo"].insert({"id": 1}, pk=pk)
+    fresh_db.table("foo", pk=pk).insert({"id": 1})
     assert (
         fresh_db["foo"].schema == 'CREATE TABLE "foo" (\n   "id" INTEGER PRIMARY KEY\n)'
     )
@@ -170,7 +170,8 @@ def test_create_table_from_example(fresh_db, example, expected_columns):
 
 def test_create_table_from_example_with_compound_primary_keys(fresh_db):
     record = {"name": "Zhang", "group": "staff", "employee_id": 2}
-    table = fresh_db["people"].insert(record, pk=("group", "employee_id"))
+    table = fresh_db.table("people", pk=("group", "employee_id"))
+    table.insert(record)
     assert ["group", "employee_id"] == table.pks
     assert record == table.get(("staff", 2))
 
@@ -181,12 +182,12 @@ def test_create_table_from_example_with_compound_primary_keys(fresh_db):
 @pytest.mark.parametrize("use_old_upsert", (False, True))
 def test_create_table_with_custom_columns(method_name, use_old_upsert):
     db = Database(memory=True, use_old_upsert=use_old_upsert)
-    table = db["dogs"]
+    table = db.table("dogs", pk="id", columns={"age": int, "weight": float})
     method = getattr(table, method_name)
     record = {"id": 1, "name": "Cleo", "age": "5"}
     if method_name.endswith("_all"):
         record = [record]
-    method(record, pk="id", columns={"age": int, "weight": float})
+    method(record)
     assert ["dogs"] == db.table_names()
     expected_columns = [
         {"name": "id", "type": "INTEGER"},
@@ -215,7 +216,7 @@ def test_create_table_column_order(fresh_db, use_table_factory):
     if use_table_factory:
         fresh_db.table("table", column_order=column_order).insert(row)
     else:
-        fresh_db["table"].insert(row, column_order=column_order)
+        fresh_db.table("table", column_order=column_order).insert(row)
     assert [
         {"name": "abc", "type": "TEXT"},
         {"name": "ccc", "type": "TEXT"},
@@ -258,8 +259,8 @@ def test_create_table_works_for_m2m_with_only_foreign_keys(
         fresh_db.table("one", pk="id").insert({"id": 1})
         fresh_db.table("two", pk="id").insert({"id": 1})
     else:
-        fresh_db["one"].insert({"id": 1}, pk="id")
-        fresh_db["two"].insert({"id": 1}, pk="id")
+        fresh_db.table("one", pk="id").insert({"id": 1})
+        fresh_db.table("two", pk="id").insert({"id": 1})
 
     row = {"one_id": 1, "two_id": 1}
 
@@ -267,7 +268,7 @@ def test_create_table_works_for_m2m_with_only_foreign_keys(
         if use_table_factory:
             fresh_db.table("m2m", foreign_keys=foreign_key_specification).insert(row)
         else:
-            fresh_db["m2m"].insert(row, foreign_keys=foreign_key_specification)
+            fresh_db.table("m2m", foreign_keys=foreign_key_specification).insert(row)
 
     if expected_exception:
         with pytest.raises(expected_exception):
@@ -319,20 +320,12 @@ def test_self_referential_foreign_key(fresh_db):
 
 def test_create_error_if_invalid_foreign_keys(fresh_db):
     with pytest.raises(AlterError):
-        fresh_db["one"].insert(
-            {"id": 1, "ref_id": 3},
-            pk="id",
-            foreign_keys=(("ref_id", "bad_table", "bad_column"),),
-        )
+        fresh_db.table("one", pk="id", foreign_keys=(("ref_id", "bad_table", "bad_column"),)).insert({"id": 1, "ref_id": 3})
 
 
 def test_create_error_if_invalid_self_referential_foreign_keys(fresh_db):
     with pytest.raises(AlterError) as ex:
-        fresh_db["one"].insert(
-            {"id": 1, "ref_id": 3},
-            pk="id",
-            foreign_keys=(("ref_id", "one", "bad_column"),),
-        )
+        fresh_db.table("one", pk="id", foreign_keys=(("ref_id", "one", "bad_column"),)).insert({"id": 1, "ref_id": 3})
         assert ex.value.args == ("No such column: one.bad_column",)
 
 
@@ -400,9 +393,7 @@ def test_add_column(fresh_db, col_name, col_type, not_null_default, expected_sch
 
 
 def test_add_foreign_key(fresh_db):
-    fresh_db["authors"].insert_all(
-        [{"id": 1, "name": "Sally"}, {"id": 2, "name": "Asheesh"}], pk="id"
-    )
+    fresh_db.table("authors", pk="id").insert_all([{"id": 1, "name": "Sally"}, {"id": 2, "name": "Asheesh"}])
     fresh_db["books"].insert_all(
         [
             {"title": "Hedgehogs of the world", "author_id": 1},
@@ -421,7 +412,7 @@ def test_add_foreign_key(fresh_db):
 
 
 def test_add_foreign_key_if_column_contains_space(fresh_db):
-    fresh_db["authors"].insert_all([{"id": 1, "name": "Sally"}], pk="id")
+    fresh_db.table("authors", pk="id").insert_all([{"id": 1, "name": "Sally"}])
     fresh_db["books"].insert_all(
         [
             {"title": "Hedgehogs of the world", "author id": 1},
@@ -451,7 +442,7 @@ def test_add_foreign_key_error_if_other_table_does_not_exist(fresh_db):
 
 def test_add_foreign_key_error_if_already_exists(fresh_db):
     fresh_db["books"].insert({"title": "Hedgehogs of the world", "author_id": 1})
-    fresh_db["authors"].insert({"id": 1, "name": "Sally"}, pk="id")
+    fresh_db.table("authors", pk="id").insert({"id": 1, "name": "Sally"})
     fresh_db["books"].add_foreign_key("author_id", "authors", "id")
     with pytest.raises(AlterError) as ex:
         fresh_db["books"].add_foreign_key("author_id", "authors", "id")
@@ -460,16 +451,14 @@ def test_add_foreign_key_error_if_already_exists(fresh_db):
 
 def test_add_foreign_key_no_error_if_exists_and_ignore_true(fresh_db):
     fresh_db["books"].insert({"title": "Hedgehogs of the world", "author_id": 1})
-    fresh_db["authors"].insert({"id": 1, "name": "Sally"}, pk="id")
+    fresh_db.table("authors", pk="id").insert({"id": 1, "name": "Sally"})
     fresh_db["books"].add_foreign_key("author_id", "authors", "id")
     fresh_db["books"].add_foreign_key("author_id", "authors", "id", ignore=True)
 
 
 def test_add_foreign_keys(fresh_db):
-    fresh_db["authors"].insert_all(
-        [{"id": 1, "name": "Sally"}, {"id": 2, "name": "Asheesh"}], pk="id"
-    )
-    fresh_db["categories"].insert_all([{"id": 1, "name": "Wildlife"}], pk="id")
+    fresh_db.table("authors", pk="id").insert_all([{"id": 1, "name": "Sally"}, {"id": 2, "name": "Asheesh"}])
+    fresh_db.table("categories", pk="id").insert_all([{"id": 1, "name": "Wildlife"}])
     fresh_db["books"].insert_all(
         [{"title": "Hedgehogs of the world", "author_id": 1, "category_id": 1}]
     )
@@ -568,7 +557,7 @@ def test_index_foreign_keys_if_index_name_is_already_used(fresh_db):
 def test_insert_row_alter_table(
     fresh_db, extra_data, expected_new_columns, use_table_factory
 ):
-    table = fresh_db["books"]
+    table = fresh_db.table("books")
     table.insert({"title": "Hedgehogs of the world", "author_id": 1})
     assert [
         {"name": "title", "type": "TEXT"},
@@ -579,7 +568,7 @@ def test_insert_row_alter_table(
     if use_table_factory:
         fresh_db.table("books", alter=True).insert(record)
     else:
-        fresh_db["books"].insert(record, alter=True)
+        fresh_db.table("books", alter=True).insert(record)
     assert [
         {"name": "title", "type": "TEXT"},
         {"name": "author_id", "type": "INTEGER"},
@@ -589,12 +578,12 @@ def test_insert_row_alter_table(
 
 
 def test_add_missing_columns_case_insensitive(fresh_db):
-    table = fresh_db["foo"]
-    table.insert({"id": 1, "name": "Cleo"}, pk="id")
+    table = fresh_db.table("foo")
+    table.insert({"id": 1, "name": "Cleo"})
     table.add_missing_columns([{"Name": ".", "age": 4}])
     assert (
         table.schema
-        == 'CREATE TABLE "foo" (\n   "id" INTEGER PRIMARY KEY,\n   "name" TEXT\n, "age" INTEGER)'
+        == 'CREATE TABLE "foo" (\n   "id" INTEGER,\n   "name" TEXT\n, "age" INTEGER)'
     )
 
 
@@ -615,9 +604,9 @@ def test_insert_replace_rows_alter_table(fresh_db, use_table_factory):
         table.insert(first_row)
         table.insert_all(next_rows, replace=True)
     else:
-        table = fresh_db["books"]
-        table.insert(first_row, pk="id")
-        table.insert_all(next_rows, alter=True, replace=True)
+        table = fresh_db.table("books", pk="id", alter=True)
+        table.insert(first_row)
+        table.insert_all(next_rows, replace=True)
     assert {
         "author_id": int,
         "id": int,
@@ -661,7 +650,7 @@ def test_insert_all_with_extra_columns_in_later_chunks(fresh_db):
         {"record": "Record 3"},
         {"record": "Record 4", "extra": 1},
     ]
-    fresh_db["t"].insert_all(chunk, batch_size=2, alter=True)
+    fresh_db.table("t", alter=True).insert_all(chunk, batch_size=2)
     assert list(fresh_db["t"].rows) == [
         {"record": "Record 1", "extra": None},
         {"record": "Record 2", "extra": None},
@@ -672,8 +661,7 @@ def test_insert_all_with_extra_columns_in_later_chunks(fresh_db):
 
 def test_bulk_insert_more_than_999_values(fresh_db):
     "Inserting 100 items with 11 columns should work"
-    fresh_db["big"].insert_all(
-        (
+    fresh_db.table("big", pk="id").insert_all((
             {
                 "id": i + 1,
                 "c2": 2,
@@ -688,9 +676,7 @@ def test_bulk_insert_more_than_999_values(fresh_db):
                 "c11": 11,
             }
             for i in range(100)
-        ),
-        pk="id",
-    )
+        ))
     assert fresh_db["big"].count == 100
 
 
@@ -723,9 +709,7 @@ def test_columns_not_in_first_record_should_not_cause_batch_to_be_too_large(fres
         ],
     ]
     try:
-        fresh_db["too_many_columns"].insert_all(
-            records, alter=True, batch_size=batch_size
-        )
+        fresh_db.table("too_many_columns", alter=True).insert_all(records, batch_size=batch_size)
     except sqlite3.OperationalError:
         raise
 
@@ -772,17 +756,19 @@ def test_columns_not_in_first_record_should_not_cause_batch_to_be_too_large(fres
     ),
 )
 def test_create_index(fresh_db, columns, index_name, expected_index):
-    dogs = fresh_db["dogs"]
+    dogs = fresh_db.table("dogs", hash_id="id")
     dogs.insert({"name": "Cleo", "twitter": "cleopaws", "age": 3, "is good dog": True})
-    assert [] == dogs.indexes
+    assert len(dogs.indexes) == 1
+    assert dogs.indexes[0].name == "sqlite_autoindex_dogs_1"
     dogs.create_index(columns, index_name)
     assert expected_index == dogs.indexes[0]
 
 
 def test_create_index_unique(fresh_db):
-    dogs = fresh_db["dogs"]
+    dogs = fresh_db.table("dogs", hash_id="id")
     dogs.insert({"name": "Cleo", "twitter": "cleopaws", "age": 3, "is_good_dog": True})
-    assert [] == dogs.indexes
+    assert len(dogs.indexes) == 1
+    assert dogs.indexes[0].name == "sqlite_autoindex_dogs_1"
     dogs.create_index(["name"], unique=True)
     assert (
         Index(
@@ -798,20 +784,22 @@ def test_create_index_unique(fresh_db):
 
 
 def test_create_index_if_not_exists(fresh_db):
-    dogs = fresh_db["dogs"]
+    dogs = fresh_db.table("dogs", hash_id="id")
     dogs.insert({"name": "Cleo", "twitter": "cleopaws", "age": 3, "is_good_dog": True})
-    assert [] == dogs.indexes
-    dogs.create_index(["name"])
     assert len(dogs.indexes) == 1
+    assert dogs.indexes[0].name == "sqlite_autoindex_dogs_1"
+    dogs.create_index(["name"])
+    assert len(dogs.indexes) == 2
     with pytest.raises(Exception, match="index idx_dogs_name already exists"):
         dogs.create_index(["name"])
     dogs.create_index(["name"], if_not_exists=True)
 
 
 def test_create_index_desc(fresh_db):
-    dogs = fresh_db["dogs"]
+    dogs = fresh_db.table("dogs", hash_id="id")
     dogs.insert({"name": "Cleo", "twitter": "cleopaws", "age": 3, "is good dog": True})
-    assert [] == dogs.indexes
+    assert len(dogs.indexes) == 1
+    assert dogs.indexes[0].name == "sqlite_autoindex_dogs_1"
     dogs.create_index([DescIndex("age"), "name"])
     sql = fresh_db.execute(
         "select sql from sqlite_master where name='idx_dogs_age_name'"
@@ -822,7 +810,7 @@ def test_create_index_desc(fresh_db):
 
 
 def test_create_index_find_unique_name(fresh_db):
-    table = fresh_db["t"]
+    table = fresh_db.table("t", pk="id")
     table.insert({"id": 1})
     table.create_index(["id"])
     # Without find_unique_name should error
@@ -837,7 +825,7 @@ def test_create_index_find_unique_name(fresh_db):
 
 
 def test_create_index_analyze(fresh_db):
-    dogs = fresh_db["dogs"]
+    dogs = fresh_db.table("dogs", hash_id="id")
     assert "sqlite_stat1" not in fresh_db.table_names()
     dogs.insert({"name": "Cleo", "twitter": "cleopaws"})
     dogs.create_index(["name"], analyze=True)
@@ -864,16 +852,14 @@ def test_create_index_analyze(fresh_db):
     ),
 )
 def test_insert_dictionaries_and_lists_as_json(fresh_db, data_structure):
-    fresh_db["test"].insert({"id": 1, "data": data_structure}, pk="id")
+    fresh_db.table("test", pk="id").insert({"id": 1, "data": data_structure})
     row = fresh_db.execute("select id, data from test").fetchone()
     assert row[0] == 1
     assert data_structure == json.loads(row[1])
 
 
 def test_insert_list_nested_unicode(fresh_db):
-    fresh_db["test"].insert(
-        {"id": 1, "data": {"key1": {"nested": ["cømplex"]}}}, pk="id"
-    )
+    fresh_db.table("test", pk="id").insert({"id": 1, "data": {"key1": {"nested": ["cømplex"]}}})
     row = fresh_db.execute("select id, data from test").fetchone()
     assert row[1] == '{"key1": {"nested": ["cømplex"]}}'
 
@@ -916,36 +902,31 @@ def test_insert_thousands_raises_exception_with_extra_columns_after_first_100(fr
 
 def test_insert_thousands_adds_extra_columns_after_first_100_with_alter(fresh_db):
     # https://github.com/simonw/sqlite-utils/issues/139
-    fresh_db["test"].insert_all(
-        [{"i": i, "word": "word_{}".format(i)} for i in range(100)]
-        + [{"i": 101, "extra": "Should trigger ALTER"}],
-        alter=True,
-    )
+    fresh_db.table("test", alter=True).insert_all([{"i": i, "word": "word_{}".format(i)} for i in range(100)]
+        + [{"i": 101, "extra": "Should trigger ALTER"}])
     rows = list(fresh_db.query("select * from test where i = 101"))
     assert rows == [{"i": 101, "word": None, "extra": "Should trigger ALTER"}]
 
 
 def test_insert_ignore(fresh_db):
-    fresh_db["test"].insert({"id": 1, "bar": 2}, pk="id")
+    fresh_db.table("test", pk="id").insert({"id": 1, "bar": 2})
     # Should raise an error if we try this again
     with pytest.raises(Exception, match="UNIQUE constraint failed"):
-        fresh_db["test"].insert({"id": 1, "bar": 2}, pk="id")
+        fresh_db.table("test", pk="id").insert({"id": 1, "bar": 2})
     # Using ignore=True should cause our insert to be silently ignored
-    fresh_db["test"].insert({"id": 1, "bar": 3}, pk="id", ignore=True)
+    fresh_db.table("test", pk="id").insert({"id": 1, "bar": 3}, ignore=True)
     # Only one row, and it should be bar=2, not bar=3
     rows = list(fresh_db.query("select * from test"))
     assert rows == [{"id": 1, "bar": 2}]
 
 
 def test_insert_hash_id(fresh_db):
-    dogs = fresh_db["dogs"]
-    id = dogs.insert({"name": "Cleo", "twitter": "cleopaws"}, hash_id="id").last_pk
+    dogs = fresh_db.table("dogs", hash_id="id")
+    id = dogs.insert({"name": "Cleo", "twitter": "cleopaws"}).last_pk
     assert "f501265970505d9825d8d9f590bfab3519fb20b1" == id
     assert dogs.count == 1
     # Insert replacing a second time should not create a new row
-    id2 = dogs.insert(
-        {"name": "Cleo", "twitter": "cleopaws"}, hash_id="id", replace=True
-    ).last_pk
+    id2 = dogs.insert({"name": "Cleo", "twitter": "cleopaws"}, replace=True).last_pk
     assert "f501265970505d9825d8d9f590bfab3519fb20b1" == id2
     assert dogs.count == 1
 
@@ -954,14 +935,11 @@ def test_insert_hash_id(fresh_db):
 def test_insert_hash_id_columns(fresh_db, use_table_factory):
     if use_table_factory:
         dogs = fresh_db.table("dogs", hash_id_columns=("name", "twitter"))
-        insert_kwargs = {}
     else:
-        dogs = fresh_db["dogs"]
-        insert_kwargs = dict(hash_id_columns=("name", "twitter"))
+        dogs = fresh_db.table("dogs", hash_id_columns=("name", "twitter"))
 
     id = dogs.insert(
         {"name": "Cleo", "twitter": "cleopaws", "age": 5},
-        **insert_kwargs,
     ).last_pk
     expected_hash = hash_record({"name": "Cleo", "twitter": "cleopaws"})
     assert id == expected_hash
@@ -969,7 +947,6 @@ def test_insert_hash_id_columns(fresh_db, use_table_factory):
     # Insert replacing a second time should not create a new row
     id2 = dogs.insert(
         {"name": "Cleo", "twitter": "cleopaws", "age": 6},
-        **insert_kwargs,
         replace=True,
     ).last_pk
     assert id2 == expected_hash
@@ -1110,23 +1087,23 @@ def test_insert_all_empty_list(fresh_db):
 
 
 def test_insert_all_single_column(fresh_db):
-    table = fresh_db["table"]
-    table.insert_all([{"name": "Cleo"}], pk="name")
+    table = fresh_db.table("table")
+    table.insert_all([{"name": "Cleo"}])
     assert [{"name": "Cleo"}] == list(table.rows)
-    assert table.pks == ["name"]
+    assert table.pks == ["rowid"]
 
 
 @pytest.mark.parametrize("method_name", ("insert_all", "upsert_all"))
 def test_insert_all_analyze(fresh_db, method_name):
-    table = fresh_db["table"]
-    table.insert_all([{"id": 1, "name": "Cleo"}], pk="id")
+    table = fresh_db.table("table", pk="id")
+    table.insert_all([{"id": 1, "name": "Cleo"}])
     assert "sqlite_stat1" not in fresh_db.table_names()
     table.create_index(["name"], analyze=True)
     assert list(fresh_db["sqlite_stat1"].rows) == [
         {"tbl": "table", "idx": "idx_table_name", "stat": "1 1"}
     ]
     method = getattr(table, method_name)
-    method([{"id": 2, "name": "Suna"}], pk="id", analyze=True)
+    method([{"id": 2, "name": "Suna"}], analyze=True)
     assert "sqlite_stat1" in fresh_db.table_names()
     assert list(fresh_db["sqlite_stat1"].rows) == [
         {"tbl": "table", "idx": "idx_table_name", "stat": "2 1"}
@@ -1346,12 +1323,12 @@ def test_database_strict_override(strict):
 )
 @pytest.mark.parametrize("strict", (False, True))
 def test_insert_upsert_strict(fresh_db, method_name, strict):
-    table = fresh_db["t"]
+    table = fresh_db.table("t", pk="id", strict=strict)
     method = getattr(table, method_name)
     record = {"id": 1}
     if method_name.endswith("_all"):
         record = [record]
-    method(record, pk="id", strict=strict)
+    method(record)
     assert table.strict == strict or not fresh_db.supports_strict
 
 
@@ -1369,13 +1346,13 @@ def test_create_table_strict(fresh_db, strict):
 
 @pytest.mark.parametrize("strict", (False, True))
 def test_create_strict(fresh_db, strict):
-    table = fresh_db["t"]
+    table = fresh_db.table("t", pk="id")
     table.create({"id": int}, strict=strict)
     assert table.strict == strict or not fresh_db.supports_strict
 
 
 def test_bad_table_and_view_exceptions(fresh_db):
-    fresh_db.table("t").insert({"id": 1}, pk="id")
+    fresh_db.table("t", pk="id").insert({"id": 1})
     fresh_db.create_view("v", "select * from t")
     with pytest.raises(NoTable) as ex:
         fresh_db.table("v")
@@ -1385,81 +1362,76 @@ def test_bad_table_and_view_exceptions(fresh_db):
     assert ex2.value.args[0] == "View t does not exist"
 
 
-# Tests for issue #655: Table configuration should be stored in _defaults
+# Tests for issue #655: Table configuration should persist through private attrs
 # after table creation, so subsequent operations use the same settings.
 
 
 def test_pk_persists_after_insert_655(fresh_db):
     """When pk is passed to insert(), subsequent inserts should use it."""
-    table = fresh_db["users"]
-    table.insert({"id": 1, "name": "Alice"}, pk="id")
-    # Second insert should use pk="id" from _defaults
+    table = fresh_db.table("users", pk="id")
+    table.insert({"id": 1, "name": "Alice"})
     table.insert({"id": 2, "name": "Bob"})
     assert table.pks == ["id"]
-    # Verify both rows exist (not overwritten due to missing pk)
     assert table.count == 2
 
 
 def test_pk_persists_after_insert_all_655(fresh_db):
     """When pk is passed to insert_all(), subsequent inserts should use it."""
-    table = fresh_db["users"]
-    table.insert_all([{"id": 1, "name": "Alice"}], pk="id")
-    # Second insert_all should use pk="id" from _defaults
+    table = fresh_db.table("users", pk="id")
+    table.insert_all([{"id": 1, "name": "Alice"}])
     table.insert_all([{"id": 2, "name": "Bob"}])
     assert table.pks == ["id"]
     assert table.count == 2
 
 
 def test_pk_persists_after_create_655(fresh_db):
-    """When pk is passed to create(), it should be stored in _defaults."""
-    table = fresh_db["users"]
+    """When pk is passed to create(), subsequent inserts should use it."""
+    table = fresh_db.table("users", pk="id")
     table.create({"id": int, "name": str}, pk="id")
-    assert table._defaults["pk"] == "id"
-    # Subsequent insert should use the pk
+    assert table._pk == "id"
     table.insert({"id": 1, "name": "Alice"})
     table.insert({"id": 2, "name": "Bob"})
     assert table.count == 2
 
 
 def test_foreign_keys_persist_after_create_655(fresh_db):
-    """When foreign_keys is passed to create(), it should be stored in _defaults."""
-    fresh_db["authors"].insert({"id": 1, "name": "Alice"}, pk="id")
-    table = fresh_db["books"]
+    """When foreign_keys is passed to create(), subsequent inserts should use it."""
+    fresh_db.table("authors", pk="id").insert({"id": 1, "name": "Alice"})
+    table = fresh_db.table("books", pk="id")
     table.create(
         {"id": int, "title": str, "author_id": int},
         pk="id",
         foreign_keys=[("author_id", "authors", "id")],
     )
-    assert table._defaults["pk"] == "id"
-    assert table._defaults["foreign_keys"] == [("author_id", "authors", "id")]
+    assert table._pk == "id"
+    assert table._foreign_keys == [("author_id", "authors", "id")]
 
 
 def test_not_null_persists_after_create_655(fresh_db):
-    """When not_null is passed to create(), it should be stored in _defaults."""
-    table = fresh_db["users"]
+    """When not_null is passed to create(), subsequent creates should use it."""
+    table = fresh_db.table("users", pk="id")
     table.create({"id": int, "name": str}, pk="id", not_null=["name"])
-    assert table._defaults["not_null"] == ["name"]
+    assert table._not_null == ["name"]
 
 
 def test_defaults_persist_after_create_655(fresh_db):
-    """When defaults is passed to create(), it should be stored in _defaults."""
-    table = fresh_db["users"]
+    """When defaults is passed to create(), subsequent creates should use it."""
+    table = fresh_db.table("users", pk="id")
     table.create({"id": int, "score": int}, pk="id", defaults={"score": 0})
-    assert table._defaults["defaults"] == {"score": 0}
+    assert table._column_defaults == {"score": 0}
 
 
 def test_strict_persists_after_create_655(fresh_db):
-    """When strict is passed to create(), it should be stored in _defaults."""
-    table = fresh_db["users"]
+    """When strict is passed to create(), subsequent operations should use it."""
+    table = fresh_db.table("users", pk="id")
     table.create({"id": int, "name": str}, pk="id", strict=True)
-    assert table._defaults["strict"] is True
+    assert table._strict is True
 
 
 def test_upsert_uses_pk_from_prior_insert_655(fresh_db):
     """After insert with pk, upsert should use the same pk."""
-    table = fresh_db["users"]
-    table.insert({"id": 1, "name": "Alice"}, pk="id")
-    # Upsert should work without specifying pk again
+    table = fresh_db.table("users", pk="id")
+    table.insert({"id": 1, "name": "Alice"})
     table.upsert({"id": 1, "name": "Alice Updated"})
     assert table.count == 1
     assert list(table.rows)[0]["name"] == "Alice Updated"
@@ -1467,8 +1439,8 @@ def test_upsert_uses_pk_from_prior_insert_655(fresh_db):
 
 def test_upsert_all_uses_pk_from_prior_insert_655(fresh_db):
     """After insert with pk, upsert_all should use the same pk."""
-    table = fresh_db["users"]
-    table.insert({"id": 1, "name": "Alice"}, pk="id")
+    table = fresh_db.table("users", pk="id")
+    table.insert({"id": 1, "name": "Alice"})
     # Upsert_all should work without specifying pk again
     table.upsert_all([{"id": 1, "name": "Alice Updated"}, {"id": 2, "name": "Bob"}])
     assert table.count == 2

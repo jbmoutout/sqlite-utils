@@ -10,15 +10,8 @@ import pytest
 @pytest.fixture
 def test_db_and_path(fresh_db_and_path):
     db, db_path = fresh_db_and_path
-    db["example"].insert_all(
-        [
-            {"id": 1, "dt": "5th October 2019 12:04"},
-            {"id": 2, "dt": "6th October 2019 00:05:06"},
-            {"id": 3, "dt": ""},
-            {"id": 4, "dt": None},
-        ],
-        pk="id",
-    )
+    db.table("example", pk="id").insert_all([
+            {"id": 1, "dt": "5th October 2019 12:04"}, {"id": 2, "dt": "6th October 2019 00:05:06"}, {"id": 3, "dt": ""}, {"id": 4, "dt": None}, ])
     return db, db_path
 
 
@@ -331,13 +324,8 @@ def test_convert_output_error(test_db_and_path, options, expected_error):
 @pytest.mark.parametrize("drop", (True, False))
 def test_convert_multi(fresh_db_and_path, drop):
     db, db_path = fresh_db_and_path
-    db["creatures"].insert_all(
-        [
-            {"id": 1, "name": "Simon"},
-            {"id": 2, "name": "Cleo"},
-        ],
-        pk="id",
-    )
+    db.table("creatures", pk="id").insert_all([
+            {"id": 1, "name": "Simon"}, {"id": 2, "name": "Cleo"}, ])
     args = [
         "convert",
         db_path,
@@ -362,15 +350,8 @@ def test_convert_multi(fresh_db_and_path, drop):
 
 def test_convert_multi_complex_column_types(fresh_db_and_path):
     db, db_path = fresh_db_and_path
-    db["rows"].insert_all(
-        [
-            {"id": 1},
-            {"id": 2},
-            {"id": 3},
-            {"id": 4},
-        ],
-        pk="id",
-    )
+    db.table("rows", pk="id").insert_all([
+            {"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, ])
     code = textwrap.dedent("""
     if value == 1:
         return {"is_str": "", "is_float": 1.2, "is_int": None}
@@ -414,13 +395,8 @@ def test_convert_multi_complex_column_types(fresh_db_and_path):
 def test_recipe_jsonsplit(tmpdir, delimiter):
     db_path = str(pathlib.Path(tmpdir) / "data.db")
     db = sqlite_utils.Database(db_path)
-    db["example"].insert_all(
-        [
-            {"id": 1, "tags": (delimiter or ",").join(["foo", "bar"])},
-            {"id": 2, "tags": (delimiter or ",").join(["bar", "baz"])},
-        ],
-        pk="id",
-    )
+    db.table("example", pk="id").insert_all([
+            {"id": 1, "tags": (delimiter or ",").join(["foo", "bar"])}, {"id": 2, "tags": (delimiter or ",").join(["bar", "baz"])}, ])
     code = "r.jsonsplit(value)"
     if delimiter:
         code = 'recipes.jsonsplit(value, delimiter="{}")'.format(delimiter)
@@ -443,12 +419,8 @@ def test_recipe_jsonsplit(tmpdir, delimiter):
 )
 def test_recipe_jsonsplit_type(fresh_db_and_path, type, expected_array):
     db, db_path = fresh_db_and_path
-    db["example"].insert_all(
-        [
-            {"id": 1, "records": "1,2,3"},
-        ],
-        pk="id",
-    )
+    db.table("example", pk="id").insert_all([
+            {"id": 1, "records": "1, 2, 3"}, ])
     code = "r.jsonsplit(value)"
     if type:
         code = "recipes.jsonsplit(value, type={})".format(type)
@@ -461,12 +433,8 @@ def test_recipe_jsonsplit_type(fresh_db_and_path, type, expected_array):
 @pytest.mark.parametrize("drop", (True, False))
 def test_recipe_jsonsplit_output(fresh_db_and_path, drop):
     db, db_path = fresh_db_and_path
-    db["example"].insert_all(
-        [
-            {"id": 1, "records": "1,2,3"},
-        ],
-        pk="id",
-    )
+    db.table("example", pk="id").insert_all([
+            {"id": 1, "records": "1, 2, 3"}, ])
     code = "r.jsonsplit(value)"
     args = ["convert", db_path, "example", "records", code, "--output", "tags"]
     if drop:
@@ -475,7 +443,7 @@ def test_recipe_jsonsplit_output(fresh_db_and_path, drop):
     assert result.exit_code == 0, result.output
     expected = {
         "id": 1,
-        "records": "1,2,3",
+        "records": "1, 2, 3",
         "tags": '["1", "2", "3"]',
     }
     if drop:
@@ -547,9 +515,7 @@ def test_convert_where(test_db_and_path):
 
 def test_convert_where_multi(fresh_db_and_path):
     db, db_path = fresh_db_and_path
-    db["names"].insert_all(
-        [{"id": 1, "name": "Cleo"}, {"id": 2, "name": "Bants"}], pk="id"
-    )
+    db.table("names", pk="id").insert_all([{"id": 1, "name": "Cleo"}, {"id": 2, "name": "Bants"}])
     result = CliRunner().invoke(
         cli.cli,
         [
@@ -575,7 +541,7 @@ def test_convert_where_multi(fresh_db_and_path):
 
 def test_convert_code_standard_input(fresh_db_and_path):
     db, db_path = fresh_db_and_path
-    db["names"].insert_all([{"id": 1, "name": "Cleo"}], pk="id")
+    db.table("names", pk="id").insert_all([{"id": 1, "name": "Cleo"}])
     result = CliRunner().invoke(
         cli.cli,
         [
@@ -595,7 +561,7 @@ def test_convert_code_standard_input(fresh_db_and_path):
 
 def test_convert_hyphen_workaround(fresh_db_and_path):
     db, db_path = fresh_db_and_path
-    db["names"].insert_all([{"id": 1, "name": "Cleo"}], pk="id")
+    db.table("names", pk="id").insert_all([{"id": 1, "name": "Cleo"}])
     result = CliRunner().invoke(
         cli.cli,
         ["convert", db_path, "names", "name", '"-"'],
@@ -608,7 +574,7 @@ def test_convert_hyphen_workaround(fresh_db_and_path):
 
 def test_convert_initialization_pattern(fresh_db_and_path):
     db, db_path = fresh_db_and_path
-    db["names"].insert_all([{"id": 1, "name": "Cleo"}], pk="id")
+    db.table("names", pk="id").insert_all([{"id": 1, "name": "Cleo"}])
     result = CliRunner().invoke(
         cli.cli,
         [

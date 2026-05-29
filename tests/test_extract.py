@@ -9,8 +9,7 @@ def test_extract_single_column(fresh_db, table, fk_column):
     expected_table = table or "species"
     expected_fk = fk_column or "{}_id".format(expected_table)
     iter_species = itertools.cycle(["Palm", "Spruce", "Mangrove", "Oak"])
-    fresh_db["tree"].insert_all(
-        (
+    fresh_db.table("tree", pk="id").insert_all((
             {
                 "id": i,
                 "name": "Tree {}".format(i),
@@ -18,9 +17,7 @@ def test_extract_single_column(fresh_db, table, fk_column):
                 "end": 1,
             }
             for i in range(1, 1001)
-        ),
-        pk="id",
-    )
+        ))
     fresh_db["tree"].extract("species", table=table, fk_column=fk_column)
     assert fresh_db["tree"].schema == (
         'CREATE TABLE "tree" (\n'
@@ -53,8 +50,7 @@ def test_extract_single_column(fresh_db, table, fk_column):
 def test_extract_multiple_columns_with_rename(fresh_db):
     iter_common = itertools.cycle(["Palm", "Spruce", "Mangrove", "Oak"])
     iter_latin = itertools.cycle(["Arecaceae", "Picea", "Rhizophora", "Quercus"])
-    fresh_db["tree"].insert_all(
-        (
+    fresh_db.table("tree", pk="id").insert_all((
             {
                 "id": i,
                 "name": "Tree {}".format(i),
@@ -62,9 +58,7 @@ def test_extract_multiple_columns_with_rename(fresh_db):
                 "latin_name": next(iter_latin),
             }
             for i in range(1, 1001)
-        ),
-        pk="id",
-    )
+        ))
 
     fresh_db["tree"].extract(
         ["common_name", "latin_name"], rename={"common_name": "name"}
@@ -98,15 +92,8 @@ def test_extract_multiple_columns_with_rename(fresh_db):
 
 
 def test_extract_invalid_columns(fresh_db):
-    fresh_db["tree"].insert(
-        {
-            "id": 1,
-            "name": "Tree 1",
-            "common_name": "Palm",
-            "latin_name": "Arecaceae",
-        },
-        pk="id",
-    )
+    fresh_db.table("tree", pk="id").insert({
+            "id": 1, "name": "Tree 1", "common_name": "Palm", "latin_name": "Arecaceae", })
     with pytest.raises(InvalidColumns):
         fresh_db["tree"].extract(["bad_column"])
 
@@ -138,11 +125,9 @@ def test_extract_rowid_table(fresh_db):
 
 
 def test_reuse_lookup_table(fresh_db):
-    fresh_db["species"].insert({"id": 1, "name": "Wolf"}, pk="id")
-    fresh_db["sightings"].insert({"id": 10, "species": "Wolf"}, pk="id")
-    fresh_db["individuals"].insert(
-        {"id": 10, "name": "Terriana", "species": "Fox"}, pk="id"
-    )
+    fresh_db.table("species", pk="id").insert({"id": 1, "name": "Wolf"})
+    fresh_db.table("sightings", pk="id").insert({"id": 10, "species": "Wolf"})
+    fresh_db.table("individuals", pk="id").insert({"id": 10, "name": "Terriana", "species": "Fox"})
     fresh_db["sightings"].extract("species", rename={"species": "name"})
     fresh_db["individuals"].extract("species", rename={"species": "name"})
     assert fresh_db["sightings"].schema == (
@@ -177,13 +162,8 @@ def test_extract_error_on_incompatible_existing_lookup_table(fresh_db):
 
 
 def test_extract_works_with_null_values(fresh_db):
-    fresh_db["listens"].insert_all(
-        [
-            {"id": 1, "track_title": "foo", "album_title": "bar"},
-            {"id": 2, "track_title": "baz", "album_title": None},
-        ],
-        pk="id",
-    )
+    fresh_db.table("listens", pk="id").insert_all([
+            {"id": 1, "track_title": "foo", "album_title": "bar"}, {"id": 2, "track_title": "baz", "album_title": None}, ])
     fresh_db["listens"].extract(
         columns=["album_title"], table="albums", fk_column="album_id"
     )

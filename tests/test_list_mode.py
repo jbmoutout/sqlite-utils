@@ -36,7 +36,7 @@ def test_insert_all_list_mode_with_pk():
         yield [1, "Alice", 95]
         yield [2, "Bob", 87]
 
-    db["scores"].insert_all(data_generator(), pk="id")
+    db.table("scores", pk="id").insert_all(data_generator())
 
     assert db["scores"].pks == ["id"]
     rows = list(db["scores"].rows)
@@ -53,7 +53,7 @@ def test_upsert_all_list_mode():
         yield [1, "Alice", 100]
         yield [2, "Bob", 200]
 
-    db["data"].insert_all(initial_data(), pk="id")
+    db.table("data", pk="id").insert_all(initial_data())
 
     # Upsert with some updates and new records
     def upsert_data():
@@ -61,7 +61,7 @@ def test_upsert_all_list_mode():
         yield [1, "Alice", 150]  # Update existing
         yield [3, "Charlie", 300]  # Insert new
 
-    db["data"].upsert_all(upsert_data(), pk="id")
+    db.table("data", pk="id").upsert_all(upsert_data())
 
     rows = list(db["data"].rows_where(order_by="id"))
     assert len(rows) == 3
@@ -230,7 +230,7 @@ def test_upsert_all_tuple_mode():
         yield (1, "Alice", 100)
         yield (2, "Bob", 200)
 
-    db["data"].insert_all(initial_data(), pk="id")
+    db.table("data", pk="id").insert_all(initial_data())
 
     # Upsert with tuples
     def upsert_data():
@@ -238,7 +238,7 @@ def test_upsert_all_tuple_mode():
         yield (1, "Alice", 150)  # Update existing
         yield (3, "Charlie", 300)  # Insert new
 
-    db["data"].upsert_all(upsert_data(), pk="id")
+    db.table("data", pk="id").upsert_all(upsert_data())
 
     rows = list(db["data"].rows_where(order_by="id"))
     assert len(rows) == 3
@@ -270,15 +270,15 @@ def test_list_mode_single_record_upsert_last_pk():
     db = Database(memory=True)
 
     # Create table first
-    db["data"].insert({"id": 1, "name": "Alice", "value": 100}, pk="id")
+    db.table("data", pk="id").insert({"id": 1, "name": "Alice", "value": 100})
 
     # Now upsert a single record using list mode
     def upsert_data():
         yield ["id", "name", "value"]
         yield [1, "Alice", 150]  # Update existing
 
-    table = db["data"]
-    table.upsert_all(upsert_data(), pk="id")
+    table = db.table("data", pk="id")
+    table.upsert_all(upsert_data())
 
     # Verify the data was updated
     rows = list(db["data"].rows)

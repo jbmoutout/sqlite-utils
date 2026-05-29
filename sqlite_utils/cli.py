@@ -1117,19 +1117,20 @@ def insert_upsert_implementation(
             else:
                 docs = (fn(doc) or doc for doc in docs)
 
-        extra_kwargs = {
+        kwargs_for_table = dict(pk=pk, alter=alter, strict=strict)
+        if not_null:
+            kwargs_for_table["not_null"] = set(not_null)
+        if default:
+            kwargs_for_table["defaults"] = dict(default)
+
+        per_call_kwargs = {
             "ignore": ignore,
             "replace": replace,
             "truncate": truncate,
             "analyze": analyze,
-            "strict": strict,
         }
-        if not_null:
-            extra_kwargs["not_null"] = set(not_null)
-        if default:
-            extra_kwargs["defaults"] = dict(default)
         if upsert:
-            extra_kwargs["upsert"] = upsert
+            per_call_kwargs["upsert"] = upsert
 
         # docs should all be dictionaries
         docs = (verify_is_dict(doc) for doc in docs)
@@ -1149,8 +1150,8 @@ def insert_upsert_implementation(
             return
 
         try:
-            db.table(table).insert_all(
-                docs, pk=pk, batch_size=batch_size, alter=alter, **extra_kwargs
+            db.table(table, **kwargs_for_table).insert_all(
+                docs, batch_size=batch_size, **per_call_kwargs
             )
         except Exception as e:
             if (
@@ -2031,7 +2032,7 @@ def memory(
             if flatten:
                 rows = (_flatten(row) for row in rows)
 
-            db.table(file_table).insert_all(rows, alter=True)
+            db.table(file_table, alter=True).insert_all(rows)
             if tracker is not None:
                 db.table(file_table).transform(types=tracker.types)
             # Add convenient t / t1 / t2 views
@@ -2807,11 +2808,10 @@ def insert_files(
         _register_db_for_cleanup(db)
         _load_extensions(db, load_extension)
         try:
+            pk = pks[0] if len(pks) == 1 else pks
             with db.conn:
-                db.table(table).insert_all(
+                db.table(table, pk=pk, alter=alter).insert_all(
                     to_insert(),
-                    pk=pks[0] if len(pks) == 1 else pks,
-                    alter=alter,
                     replace=replace,
                     upsert=upsert,
                 )
@@ -2898,8 +2898,8 @@ def _analyze(db, tables, columns, save, common_limit=10, no_most=False, no_least
             least_common=not no_least,
         )
         if save:
-            db["_analyze_tables_"].insert(
-                column_details._asdict(), pk=("table", "column"), replace=True
+            db.table("_analyze_tables_", pk=("table", "column")).insert(
+                column_details._asdict(), replace=True
             )
         most_common_rendered = ""
         if column_details.num_null != column_details.total_rows:
