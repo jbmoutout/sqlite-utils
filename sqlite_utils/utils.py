@@ -30,8 +30,6 @@ from typing import (
 
 import click
 
-from . import recipes
-
 if TYPE_CHECKING:
     import sqlite3  # noqa: F401
     from sqlite3 import dbapi2  # noqa: F401
@@ -527,9 +525,8 @@ def progressbar(*args: Iterable[T], **kwargs: Any) -> Generator[Any, None, None]
 
 
 def _compile_code(
-    code: str, imports: Iterable[str], variable: str = "value"
+    code: str, imports: Iterable[str], globals_dict: dict, variable: str = "value"
 ) -> Callable[..., Any]:
-    globals_dict: Dict[str, Any] = {"r": recipes, "recipes": recipes}
     # Handle imports first so they're available for all approaches
     for import_ in imports:
         globals_dict[import_.split(".")[0]] = __import__(import_)
