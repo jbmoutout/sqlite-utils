@@ -299,6 +299,53 @@ class BadMultiValues(Exception):
         self.values = values
 
 
+class InsertConfig:
+    """Configuration for _insert_records internal seam.
+
+    All values are resolved (no DEFAULT sentinel) by the time
+    _insert_records sees this object.
+    """
+    def __init__(
+        self,
+        pk=None,
+        foreign_keys=None,
+        column_order=None,
+        not_null=None,
+        defaults=None,
+        batch_size=100,
+        hash_id=None,
+        hash_id_columns=None,
+        alter=False,
+        ignore=False,
+        replace=False,
+        truncate=False,
+        extracts=None,
+        conversions=None,
+        columns=None,
+        strict=None,
+        upsert=False,
+        analyze=False,
+    ):
+        self.pk = pk
+        self.foreign_keys = foreign_keys
+        self.column_order = column_order
+        self.not_null = not_null
+        self.defaults = defaults
+        self.batch_size = batch_size
+        self.hash_id = hash_id
+        self.hash_id_columns = hash_id_columns
+        self.alter = alter
+        self.ignore = ignore
+        self.replace = replace
+        self.truncate = truncate
+        self.extracts = extracts
+        self.conversions = conversions
+        self.columns = columns
+        self.strict = strict
+        self.upsert = upsert
+        self.analyze = analyze
+
+
 _COUNTS_TABLE_CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS "{}"(
    "table" TEXT PRIMARY KEY,
@@ -3079,7 +3126,7 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
-    def build_insert_queries_and_params(
+    def _build_insert_queries_and_params(
         self,
         extracts,
         chunk,
@@ -3258,7 +3305,7 @@ class Table(Queryable):
                     self.last_pk = pk_values
         return queries_and_params
 
-    def insert_chunk(
+    def _insert_chunk(
         self,
         alter,
         extracts,
@@ -3275,7 +3322,7 @@ class Table(Queryable):
         ignore,
         list_mode=False,
     ) -> Optional[sqlite3.Cursor]:
-        queries_and_params = self.build_insert_queries_and_params(
+        queries_and_params = self._build_insert_queries_and_params(
             extracts,
             chunk,
             all_columns,
@@ -3304,7 +3351,7 @@ class Table(Queryable):
                         first_half = chunk[: len(chunk) // 2]
                         second_half = chunk[len(chunk) // 2 :]
 
-                        self.insert_chunk(
+                        self._insert_chunk(
                             alter,
                             extracts,
                             first_half,
@@ -3321,7 +3368,7 @@ class Table(Queryable):
                             list_mode,
                         )
 
-                        result = self.insert_chunk(
+                        result = self._insert_chunk(
                             alter,
                             extracts,
                             second_half,
@@ -3442,21 +3489,54 @@ class Table(Queryable):
 
         Use ``analyze=True`` to run ``ANALYZE`` after the insert has completed.
         """
-        pk = self.value_or_default("pk", pk)
-        foreign_keys = self.value_or_default("foreign_keys", foreign_keys)
-        column_order = self.value_or_default("column_order", column_order)
-        not_null = self.value_or_default("not_null", not_null)
-        defaults = self.value_or_default("defaults", defaults)
-        batch_size = self.value_or_default("batch_size", batch_size)
-        hash_id = self.value_or_default("hash_id", hash_id)
-        hash_id_columns = self.value_or_default("hash_id_columns", hash_id_columns)
-        alter = self.value_or_default("alter", alter)
-        ignore = self.value_or_default("ignore", ignore)
-        replace = self.value_or_default("replace", replace)
-        extracts = self.value_or_default("extracts", extracts)
-        conversions = self.value_or_default("conversions", conversions) or {}
-        columns = self.value_or_default("columns", columns)
-        strict = self.value_or_default("strict", strict)
+        config = InsertConfig(
+            pk=self.value_or_default("pk", pk),
+            foreign_keys=self.value_or_default("foreign_keys", foreign_keys),
+            column_order=self.value_or_default("column_order", column_order),
+            not_null=self.value_or_default("not_null", not_null),
+            defaults=self.value_or_default("defaults", defaults),
+            batch_size=self.value_or_default("batch_size", batch_size),
+            hash_id=self.value_or_default("hash_id", hash_id),
+            hash_id_columns=self.value_or_default("hash_id_columns", hash_id_columns),
+            alter=self.value_or_default("alter", alter),
+            ignore=self.value_or_default("ignore", ignore),
+            replace=self.value_or_default("replace", replace),
+            truncate=truncate,
+            extracts=self.value_or_default("extracts", extracts),
+            conversions=self.value_or_default("conversions", conversions) or {},
+            columns=self.value_or_default("columns", columns),
+            strict=self.value_or_default("strict", strict),
+            upsert=upsert,
+            analyze=analyze,
+        )
+        self._insert_records(records, config)
+        return self
+
+    def _insert_records(
+        self,
+        records: Union[
+            Iterable[Dict[str, Any]],
+            Iterable[Sequence[Any]],
+        ],
+        config: InsertConfig,
+    ) -> None:
+        pk = config.pk
+        foreign_keys = config.foreign_keys
+        column_order = config.column_order
+        not_null = config.not_null
+        defaults = config.defaults
+        batch_size = config.batch_size
+        hash_id = config.hash_id
+        hash_id_columns = config.hash_id_columns
+        alter = config.alter
+        ignore = config.ignore
+        replace = config.replace
+        truncate = config.truncate
+        extracts = config.extracts
+        conversions = config.conversions
+        columns = config.columns
+        upsert = config.upsert
+        analyze = config.analyze
 
         if hash_id_columns and hash_id is None:
             hash_id = "id"
@@ -3481,15 +3561,13 @@ class Table(Queryable):
         list_mode = False
         column_names: List[str] = []
 
-        # Fix up any records with square braces in the column names (only for dict mode)
-        # We'll handle this differently for list mode
         records_iter = iter(records)
 
         # Peek at first record to determine mode:
         try:
             first_record = next(records_iter)
         except StopIteration:
-            return self  # It was an empty list
+            return  # It was an empty list
 
         # Check if this is list mode or dict mode
         if isinstance(first_record, (list, tuple)):
@@ -3506,7 +3584,7 @@ class Table(Queryable):
             try:
                 first_record = next(records_iter)
             except StopIteration:
-                return self  # Only headers, no data
+                return  # Only headers, no data
             if not isinstance(first_record, (list, tuple)):
                 raise ValueError(
                     "After column names list, all subsequent records must also be lists"
@@ -3517,7 +3595,7 @@ class Table(Queryable):
             try:
                 first_record = next(records_iter)
             except StopIteration:
-                return self
+                return
             first_record = cast(Dict[str, Any], first_record)
             num_columns = len(first_record.keys())
 
@@ -3560,10 +3638,9 @@ class Table(Queryable):
                         hash_id=hash_id,
                         hash_id_columns=hash_id_columns,
                         extracts=extracts,
-                        strict=strict,
+                        strict=config.strict,
                     )
                 if list_mode:
-                    # In list mode, columns are already known
                     all_columns = list(column_names)
                     if hash_id:
                         all_columns.insert(0, hash_id)
@@ -3583,7 +3660,7 @@ class Table(Queryable):
 
             first = False
 
-            result = self.insert_chunk(
+            result = self._insert_chunk(
                 alter,
                 extracts,
                 chunk,
@@ -3602,11 +3679,9 @@ class Table(Queryable):
 
         # If we only handled a single row populate self.last_pk
         if num_records_processed == 1:
-            # For an insert we need to use result.lastrowid
             if not upsert and result is not None:
                 self.last_rowid = result.lastrowid
                 if (hash_id or pk) and self.last_rowid:
-                    # Set self.last_pk to the pk(s) for that rowid
                     row = list(self.rows_where("rowid = ?", [self.last_rowid]))[0]
                     if hash_id:
                         self.last_pk = row[hash_id]
@@ -3617,12 +3692,9 @@ class Table(Queryable):
                 else:
                     self.last_pk = self.last_rowid
             else:
-                # For an upsert use first_record from earlier
                 if list_mode:
-                    # In list mode, look up pk value by column index
                     first_record_list = cast(Sequence[Any], first_record)
                     if hash_id:
-                        # hash_id not supported in list mode for last_pk
                         pass
                     elif isinstance(pk, str):
                         pk_index = column_names.index(pk)
@@ -3644,8 +3716,6 @@ class Table(Queryable):
 
         if analyze:
             self.analyze()
-
-        return self
 
     def upsert(
         self,
