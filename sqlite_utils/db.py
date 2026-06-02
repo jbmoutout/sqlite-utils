@@ -194,22 +194,24 @@ class Default:
 
 DEFAULT = Default()
 
+_UNSET = object()
+
 
 @_dataclass
 class InsertionConfig:
-    pk: Optional[Any] = None
-    foreign_keys: Optional[ForeignKeysType] = None
-    not_null: Optional[Iterable[str]] = None
-    defaults: Optional[Dict[str, Any]] = None
+    pk: Any = _UNSET
+    foreign_keys: Any = _UNSET
+    not_null: Any = _UNSET
+    defaults: Any = _UNSET
     batch_size: int = 100
-    hash_id: Optional[str] = None
-    hash_id_columns: Optional[Iterable[str]] = None
+    hash_id: Any = _UNSET
+    hash_id_columns: Any = _UNSET
     alter: bool = False
     ignore: bool = False
     replace: bool = False
-    extracts: Optional[Union[Dict[str, str], List[str]]] = None
-    conversions: Optional[dict] = None
-    columns: Optional[Dict[str, Any]] = None
+    extracts: Any = _UNSET
+    conversions: Any = _UNSET
+    columns: Any = _UNSET
     strict: bool = False
 
 
@@ -1600,6 +1602,10 @@ class Table(Queryable):
                 raise TypeError(
                     "Unexpected keyword arguments: {}".format(", ".join(kwargs))
                 )
+
+    @property
+    def _defaults(self):
+        return self._config.__dict__
 
     def __repr__(self) -> str:
         return "<Table {}{}>".format(
@@ -3435,7 +3441,7 @@ class Table(Queryable):
             overrides = {
                 f.name: getattr(config, f.name)
                 for f in InsertionConfig.__dataclass_fields__.values()
-                if getattr(config, f.name) is not None
+                if getattr(config, f.name) is not _UNSET
             }
             if overrides:
                 merged = _replace(merged, **overrides)

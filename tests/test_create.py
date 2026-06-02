@@ -1411,10 +1411,10 @@ def test_pk_persists_after_insert_all_655(fresh_db):
 
 
 def test_pk_persists_after_create_655(fresh_db):
-    """When pk is passed to create(), it should be stored in _config."""
+    """When pk is passed to create(), it should be stored in _defaults."""
     table = fresh_db["users"]
     table.create({"id": int, "name": str}, pk="id")
-    assert table._config.pk == "id"
+    assert table._defaults["pk"] == "id"
     # Subsequent insert should use the pk
     table.insert({"id": 1, "name": "Alice"})
     table.insert({"id": 2, "name": "Bob"})
@@ -1422,7 +1422,7 @@ def test_pk_persists_after_create_655(fresh_db):
 
 
 def test_foreign_keys_persist_after_create_655(fresh_db):
-    """When foreign_keys is passed to create(), it should be stored in _config."""
+    """When foreign_keys is passed to create(), it should be stored in _defaults."""
     fresh_db["authors"].insert({"id": 1, "name": "Alice"}, pk="id")
     table = fresh_db["books"]
     table.create(
@@ -1430,29 +1430,29 @@ def test_foreign_keys_persist_after_create_655(fresh_db):
         pk="id",
         foreign_keys=[("author_id", "authors", "id")],
     )
-    assert table._config.pk == "id"
-    assert table._config.foreign_keys == [("author_id", "authors", "id")]
+    assert table._defaults["pk"] == "id"
+    assert table._defaults["foreign_keys"] == [("author_id", "authors", "id")]
 
 
 def test_not_null_persists_after_create_655(fresh_db):
-    """When not_null is passed to create(), it should be stored in _config."""
+    """When not_null is passed to create(), it should be stored in _defaults."""
     table = fresh_db["users"]
     table.create({"id": int, "name": str}, pk="id", not_null=["name"])
-    assert table._config.not_null == ["name"]
+    assert table._defaults["not_null"] == ["name"]
 
 
 def test_defaults_persist_after_create_655(fresh_db):
-    """When defaults is passed to create(), it should be stored in _config."""
+    """When defaults is passed to create(), it should be stored in _defaults."""
     table = fresh_db["users"]
     table.create({"id": int, "score": int}, pk="id", defaults={"score": 0})
-    assert table._config.defaults == {"score": 0}
+    assert table._defaults["defaults"] == {"score": 0}
 
 
 def test_strict_persists_after_create_655(fresh_db):
-    """When strict is passed to create(), it should be stored in _config."""
+    """When strict is passed to create(), it should be stored in _defaults."""
     table = fresh_db["users"]
     table.create({"id": int, "name": str}, pk="id", strict=True)
-    assert table._config.strict is True
+    assert table._defaults["strict"] is True
 
 
 def test_upsert_uses_pk_from_prior_insert_655(fresh_db):
