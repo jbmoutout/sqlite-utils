@@ -12,6 +12,7 @@ from .utils import (
 import binascii
 from collections import namedtuple
 from collections.abc import Mapping
+from dataclasses import dataclass
 import contextlib
 import datetime
 import decimal
@@ -299,51 +300,31 @@ class BadMultiValues(Exception):
         self.values = values
 
 
+@dataclass
 class InsertConfig:
     """Configuration for _insert_records internal seam.
 
     All values are resolved (no DEFAULT sentinel) by the time
     _insert_records sees this object.
     """
-    def __init__(
-        self,
-        pk=None,
-        foreign_keys=None,
-        column_order=None,
-        not_null=None,
-        defaults=None,
-        batch_size=100,
-        hash_id=None,
-        hash_id_columns=None,
-        alter=False,
-        ignore=False,
-        replace=False,
-        truncate=False,
-        extracts=None,
-        conversions=None,
-        columns=None,
-        strict=None,
-        upsert=False,
-        analyze=False,
-    ):
-        self.pk = pk
-        self.foreign_keys = foreign_keys
-        self.column_order = column_order
-        self.not_null = not_null
-        self.defaults = defaults
-        self.batch_size = batch_size
-        self.hash_id = hash_id
-        self.hash_id_columns = hash_id_columns
-        self.alter = alter
-        self.ignore = ignore
-        self.replace = replace
-        self.truncate = truncate
-        self.extracts = extracts
-        self.conversions = conversions
-        self.columns = columns
-        self.strict = strict
-        self.upsert = upsert
-        self.analyze = analyze
+    pk: Any = None
+    foreign_keys: Any = None
+    column_order: Optional[Union[List[str], Default]] = None
+    not_null: Optional[Union[Iterable[str], Default]] = None
+    defaults: Optional[Union[Dict[str, Any], Default]] = None
+    batch_size: int = 100
+    hash_id: Optional[str] = None
+    hash_id_columns: Optional[Iterable[str]] = None
+    alter: bool = False
+    ignore: bool = False
+    replace: bool = False
+    truncate: bool = False
+    extracts: Optional[Union[Dict[str, str], List[str]]] = None
+    conversions: Optional[Dict[str, str]] = None
+    columns: Optional[Dict[str, Any]] = None
+    strict: Optional[bool] = None
+    upsert: bool = False
+    analyze: bool = False
 
 
 _COUNTS_TABLE_CREATE_SQL = """
