@@ -13,6 +13,7 @@ import binascii
 from collections import namedtuple
 from collections.abc import Mapping
 import contextlib
+from dataclasses import dataclass as _dataclass, replace as _replace
 import datetime
 import decimal
 import importlib
@@ -192,6 +193,27 @@ class Default:
 
 
 DEFAULT = Default()
+
+_UNSET = object()
+
+
+@_dataclass
+class InsertionConfig:
+    pk: Any = _UNSET
+    foreign_keys: Any = _UNSET
+    not_null: Any = _UNSET
+    defaults: Any = _UNSET
+    batch_size: int = 100
+    hash_id: Any = _UNSET
+    hash_id_columns: Any = _UNSET
+    alter: bool = False
+    ignore: bool = False
+    replace: bool = False
+    extracts: Any = _UNSET
+    conversions: Any = _UNSET
+    columns: Any = _UNSET
+    strict: bool = False
+
 
 Tracer = Callable[[str, Optional[Union[Sequence[Any], Dict[str, Any]]]], None]
 
@@ -1549,40 +1571,41 @@ class Table(Queryable):
         self,
         db: Database,
         name: str,
-        pk: Optional[Any] = None,
-        foreign_keys: Optional[ForeignKeysType] = None,
-        column_order: Optional[List[str]] = None,
-        not_null: Optional[Iterable[str]] = None,
-        defaults: Optional[Dict[str, Any]] = None,
-        batch_size: int = 100,
-        hash_id: Optional[str] = None,
-        hash_id_columns: Optional[Iterable[str]] = None,
-        alter: bool = False,
-        ignore: bool = False,
-        replace: bool = False,
-        extracts: Optional[Union[Dict[str, str], List[str]]] = None,
-        conversions: Optional[dict] = None,
-        columns: Optional[Dict[str, Any]] = None,
-        strict: bool = False,
+        config: Optional[InsertionConfig] = None,
+        **kwargs: Any,
     ):
         super().__init__(db, name)
-        self._defaults = dict(
-            pk=pk,
-            foreign_keys=foreign_keys,
-            column_order=column_order,
-            not_null=not_null,
-            defaults=defaults,
-            batch_size=batch_size,
-            hash_id=hash_id,
-            hash_id_columns=hash_id_columns,
-            alter=alter,
-            ignore=ignore,
-            replace=replace,
-            extracts=extracts,
-            conversions=conversions or {},
-            columns=columns,
-            strict=strict,
-        )
+        if config is not None and kwargs:
+            raise TypeError("Cannot pass both config= and keyword arguments to Table()")
+        if config is not None:
+            self._config = config
+            self._column_order = None
+        else:
+            self._config = InsertionConfig(
+                pk=kwargs.pop("pk", None),
+                foreign_keys=kwargs.pop("foreign_keys", None),
+                not_null=kwargs.pop("not_null", None),
+                defaults=kwargs.pop("defaults", None),
+                batch_size=kwargs.pop("batch_size", 100),
+                hash_id=kwargs.pop("hash_id", None),
+                hash_id_columns=kwargs.pop("hash_id_columns", None),
+                alter=kwargs.pop("alter", False),
+                ignore=kwargs.pop("ignore", False),
+                replace=kwargs.pop("replace", False),
+                extracts=kwargs.pop("extracts", None),
+                conversions=kwargs.pop("conversions", None) or {},
+                columns=kwargs.pop("columns", None),
+                strict=kwargs.pop("strict", False),
+            )
+            self._column_order = kwargs.pop("column_order", None)
+            if kwargs:
+                raise TypeError(
+                    "Unexpected keyword arguments: {}".format(", ".join(kwargs))
+                )
+
+    @property
+    def _defaults(self):
+        return self._config.__dict__
 
     def __repr__(self) -> str:
         return "<Table {}{}>".format(
@@ -1787,10 +1810,10 @@ class Table(Queryable):
         :param transform: If table already exists transform it to fit the specified schema
         :param strict: Apply STRICT mode to table
         """
-        # Resolve defaults from _defaults (issue #655)
+        # Resolve defaults from self._config (issue #655)
         pk = self.value_or_default("pk", pk)
         foreign_keys = self.value_or_default("foreign_keys", foreign_keys)
-        column_order = self.value_or_default("column_order", column_order)
+        column_order = self._column_order if column_order is DEFAULT else column_order
         not_null = self.value_or_default("not_null", not_null)
         defaults = self.value_or_default("defaults", defaults)
         hash_id = self.value_or_default("hash_id", hash_id)
@@ -1798,26 +1821,26 @@ class Table(Queryable):
         extracts = self.value_or_default("extracts", extracts)
         strict = self.value_or_default("strict", strict)
 
-        # Store configuration in _defaults for subsequent operations (issue #655)
+        # Store configuration in self._config for subsequent operations (issue #655)
         # Don't store pk if hash_id is set, since pk is derived from hash_id in that case
         if pk is not None and hash_id is None:
-            self._defaults["pk"] = pk
+            self._config = _replace(self._config, pk=pk)
         if foreign_keys is not None:
-            self._defaults["foreign_keys"] = foreign_keys
+            self._config = _replace(self._config, foreign_keys=foreign_keys)  # type: ignore[arg-type]
         if column_order is not None:
-            self._defaults["column_order"] = column_order
+            self._column_order = column_order
         if not_null is not None:
-            self._defaults["not_null"] = not_null
+            self._config = _replace(self._config, not_null=not_null)  # type: ignore[arg-type]
         if defaults is not None:
-            self._defaults["defaults"] = defaults
+            self._config = _replace(self._config, defaults=defaults)  # type: ignore[arg-type]
         if hash_id is not None:
-            self._defaults["hash_id"] = hash_id
+            self._config = _replace(self._config, hash_id=hash_id)  # type: ignore[arg-type]
         if hash_id_columns is not None:
-            self._defaults["hash_id_columns"] = hash_id_columns
+            self._config = _replace(self._config, hash_id_columns=hash_id_columns)  # type: ignore[arg-type]
         if extracts is not None:
-            self._defaults["extracts"] = extracts
+            self._config = _replace(self._config, extracts=extracts)  # type: ignore[arg-type]
         if strict:
-            self._defaults["strict"] = strict
+            self._config = _replace(self._config, strict=strict)  # type: ignore[arg-type]
 
         columns = {name: value for (name, value) in columns.items()}
         with self.db.conn:
@@ -2847,7 +2870,7 @@ class Table(Queryable):
             yield dict(zip(columns, row))
 
     def value_or_default(self, key: str, value: Any) -> Any:
-        return self._defaults[key] if value is DEFAULT else value
+        return getattr(self._config, key) if value is DEFAULT else value
 
     def delete(self, pk_values: Union[list, tuple, str, int, float]) -> "Table":
         """
@@ -3079,7 +3102,7 @@ class Table(Queryable):
                 if drop:
                     self.transform(drop=(column,))
 
-    def build_insert_queries_and_params(
+    def _build_insert_queries_and_params(
         self,
         extracts,
         chunk,
@@ -3258,7 +3281,7 @@ class Table(Queryable):
                     self.last_pk = pk_values
         return queries_and_params
 
-    def insert_chunk(
+    def _insert_chunk(
         self,
         alter,
         extracts,
@@ -3275,7 +3298,7 @@ class Table(Queryable):
         ignore,
         list_mode=False,
     ) -> Optional[sqlite3.Cursor]:
-        queries_and_params = self.build_insert_queries_and_params(
+        queries_and_params = self._build_insert_queries_and_params(
             extracts,
             chunk,
             all_columns,
@@ -3304,7 +3327,7 @@ class Table(Queryable):
                         first_half = chunk[: len(chunk) // 2]
                         second_half = chunk[len(chunk) // 2 :]
 
-                        self.insert_chunk(
+                        self._insert_chunk(
                             alter,
                             extracts,
                             first_half,
@@ -3321,7 +3344,7 @@ class Table(Queryable):
                             list_mode,
                         )
 
-                        result = self.insert_chunk(
+                        result = self._insert_chunk(
                             alter,
                             extracts,
                             second_half,
@@ -3345,56 +3368,25 @@ class Table(Queryable):
     def insert(
         self,
         record: Dict[str, Any],
+        config: Optional[InsertionConfig] = None,
         pk=DEFAULT,
         foreign_keys=DEFAULT,
-        column_order: Optional[Union[List[str], Default]] = DEFAULT,
-        not_null: Optional[Union[Iterable[str], Default]] = DEFAULT,
-        defaults: Optional[Union[Dict[str, Any], Default]] = DEFAULT,
-        hash_id: Optional[Union[str, Default]] = DEFAULT,
-        hash_id_columns: Optional[Union[Iterable[str], Default]] = DEFAULT,
-        alter: Optional[Union[bool, Default]] = DEFAULT,
-        ignore: Optional[Union[bool, Default]] = DEFAULT,
-        replace: Optional[Union[bool, Default]] = DEFAULT,
-        extracts: Optional[Union[Dict[str, str], List[str], Default]] = DEFAULT,
-        conversions: Optional[Union[Dict[str, str], Default]] = DEFAULT,
-        columns: Optional[Union[Dict[str, Any], Default]] = DEFAULT,
-        strict: Optional[Union[bool, Default]] = DEFAULT,
+        column_order=DEFAULT,
+        not_null=DEFAULT,
+        defaults=DEFAULT,
+        hash_id=DEFAULT,
+        hash_id_columns=DEFAULT,
+        alter=DEFAULT,
+        ignore=DEFAULT,
+        replace=DEFAULT,
+        extracts=DEFAULT,
+        conversions=DEFAULT,
+        columns=DEFAULT,
+        strict=DEFAULT,
     ) -> "Table":
-        """
-        Insert a single record into the table. The table will be created with a schema that matches
-        the inserted record if it does not already exist, see :ref:`python_api_creating_tables`.
-
-        - ``record`` - required: a dictionary representing the record to be inserted.
-
-        The other parameters are optional, and mostly influence how the new table will be created if
-        that table does not exist yet.
-
-        Each of them defaults to ``DEFAULT``, which indicates that the default setting for the current
-        ``Table`` object (specified in the table constructor) should be used.
-
-        :param record: Dictionary record to be inserted
-        :param pk: If creating the table, which column should be the primary key.
-        :param foreign_keys: See :ref:`python_api_foreign_keys`.
-        :param column_order: List of strings specifying a full or partial column order
-          to use when creating the table.
-        :param not_null: Set of strings specifying columns that should be ``NOT NULL``.
-        :param defaults: Dictionary specifying default values for specific columns.
-        :param hash_id: Name of a column to create and use as a primary key, where the
-          value of that primary key will be derived as a SHA1 hash of the other column values
-          in the record. ``hash_id="id"`` is a common column name used for this.
-        :param alter: Boolean, should any missing columns be added automatically?
-        :param ignore: Boolean, if a record already exists with this primary key, ignore this insert.
-        :param replace: Boolean, if a record already exists with this primary key, replace it with this new record.
-        :param extracts: A list of columns to extract to other tables, or a dictionary that maps
-          ``{column_name: other_table_name}``. See :ref:`python_api_extracts`.
-        :param conversions: Dictionary specifying SQL conversion functions to be applied to the data while it
-          is being inserted, for example ``{"name": "upper(?)"}``. See :ref:`python_api_conversions`.
-        :param columns: Dictionary over-riding the detected types used for the columns, for example
-          ``{"age": int, "weight": float}``.
-        :param strict: Boolean, apply STRICT mode if creating the table.
-        """
         return self.insert_all(
             [record],
+            config=config,
             pk=pk,
             foreign_keys=foreign_keys,
             column_order=column_order,
@@ -3417,6 +3409,7 @@ class Table(Queryable):
             Iterable[Dict[str, Any]],
             Iterable[Sequence[Any]],
         ],
+        config: Optional[InsertionConfig] = None,
         pk=DEFAULT,
         foreign_keys=DEFAULT,
         column_order=DEFAULT,
@@ -3442,21 +3435,48 @@ class Table(Queryable):
 
         Use ``analyze=True`` to run ``ANALYZE`` after the insert has completed.
         """
-        pk = self.value_or_default("pk", pk)
-        foreign_keys = self.value_or_default("foreign_keys", foreign_keys)
-        column_order = self.value_or_default("column_order", column_order)
-        not_null = self.value_or_default("not_null", not_null)
-        defaults = self.value_or_default("defaults", defaults)
-        batch_size = self.value_or_default("batch_size", batch_size)
-        hash_id = self.value_or_default("hash_id", hash_id)
-        hash_id_columns = self.value_or_default("hash_id_columns", hash_id_columns)
-        alter = self.value_or_default("alter", alter)
-        ignore = self.value_or_default("ignore", ignore)
-        replace = self.value_or_default("replace", replace)
-        extracts = self.value_or_default("extracts", extracts)
-        conversions = self.value_or_default("conversions", conversions) or {}
-        columns = self.value_or_default("columns", columns)
-        strict = self.value_or_default("strict", strict)
+        # Merge optional config with self._config
+        merged = self._config
+        if config is not None:
+            overrides = {
+                f.name: getattr(config, f.name)
+                for f in InsertionConfig.__dataclass_fields__.values()
+                if getattr(config, f.name) is not _UNSET
+            }
+            if overrides:
+                merged = _replace(merged, **overrides)
+
+        if pk is DEFAULT:
+            pk = merged.pk
+        if foreign_keys is DEFAULT:
+            foreign_keys = merged.foreign_keys
+        if column_order is DEFAULT:
+            column_order = self._column_order
+        if not_null is DEFAULT:
+            not_null = merged.not_null
+        if defaults is DEFAULT:
+            defaults = merged.defaults
+        if batch_size is DEFAULT:
+            batch_size = merged.batch_size
+        if hash_id is DEFAULT:
+            hash_id = merged.hash_id
+        if hash_id_columns is DEFAULT:
+            hash_id_columns = merged.hash_id_columns
+        if alter is DEFAULT:
+            alter = merged.alter
+        if ignore is DEFAULT:
+            ignore = merged.ignore
+        if replace is DEFAULT:
+            replace = merged.replace
+        if extracts is DEFAULT:
+            extracts = merged.extracts
+        if conversions is DEFAULT:
+            conversions = merged.conversions
+        conversions = conversions or {}
+        if columns is DEFAULT:
+            columns = merged.columns
+        if strict is DEFAULT:
+            strict = merged.strict
 
         if hash_id_columns and hash_id is None:
             hash_id = "id"
@@ -3537,7 +3557,6 @@ class Table(Queryable):
                 if not self.exists():
                     # Use the first batch to derive the table names
                     if list_mode:
-                        # Convert list records to dicts for type detection
                         chunk_as_dicts = [dict(zip(column_names, row)) for row in chunk]
                         column_types = suggest_column_types(chunk_as_dicts)
                     else:
@@ -3546,9 +3565,7 @@ class Table(Queryable):
                     if extracts:
                         for col in extracts:
                             if col in column_types:
-                                column_types[col] = (
-                                    int  # This will be an integer foreign key
-                                )
+                                column_types[col] = int
                     column_types.update(columns or {})
                     self.create(
                         column_types,
@@ -3563,7 +3580,6 @@ class Table(Queryable):
                         strict=strict,
                     )
                 if list_mode:
-                    # In list mode, columns are already known
                     all_columns = list(column_names)
                     if hash_id:
                         all_columns.insert(0, hash_id)
@@ -3583,7 +3599,7 @@ class Table(Queryable):
 
             first = False
 
-            result = self.insert_chunk(
+            result = self._insert_chunk(
                 alter,
                 extracts,
                 chunk,
@@ -3600,13 +3616,10 @@ class Table(Queryable):
                 list_mode,
             )
 
-        # If we only handled a single row populate self.last_pk
         if num_records_processed == 1:
-            # For an insert we need to use result.lastrowid
             if not upsert and result is not None:
                 self.last_rowid = result.lastrowid
                 if (hash_id or pk) and self.last_rowid:
-                    # Set self.last_pk to the pk(s) for that rowid
                     row = list(self.rows_where("rowid = ?", [self.last_rowid]))[0]
                     if hash_id:
                         self.last_pk = row[hash_id]
@@ -3617,12 +3630,9 @@ class Table(Queryable):
                 else:
                     self.last_pk = self.last_rowid
             else:
-                # For an upsert use first_record from earlier
                 if list_mode:
-                    # In list mode, look up pk value by column index
                     first_record_list = cast(Sequence[Any], first_record)
                     if hash_id:
-                        # hash_id not supported in list mode for last_pk
                         pass
                     elif isinstance(pk, str):
                         pk_index = column_names.index(pk)
@@ -3650,6 +3660,7 @@ class Table(Queryable):
     def upsert(
         self,
         record,
+        config: Optional[InsertionConfig] = None,
         pk=DEFAULT,
         foreign_keys=DEFAULT,
         column_order=DEFAULT,
@@ -3671,6 +3682,7 @@ class Table(Queryable):
         """
         return self.upsert_all(
             [record],
+            config=config,
             pk=pk,
             foreign_keys=foreign_keys,
             column_order=column_order,
@@ -3691,6 +3703,7 @@ class Table(Queryable):
             Iterable[Dict[str, Any]],
             Iterable[Sequence[Any]],
         ],
+        config: Optional[InsertionConfig] = None,
         pk=DEFAULT,
         foreign_keys=DEFAULT,
         column_order=DEFAULT,
@@ -3711,6 +3724,7 @@ class Table(Queryable):
         """
         return self.insert_all(
             records,
+            config=config,
             pk=pk,
             foreign_keys=foreign_keys,
             column_order=column_order,
