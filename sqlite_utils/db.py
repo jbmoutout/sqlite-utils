@@ -1065,9 +1065,6 @@ class Database:
         hash_id_columns: Optional[Iterable[str]] = None,
         extracts: Optional[Union[Dict[str, str], List[str]]] = None,
         if_not_exists: bool = False,
-        replace: bool = False,
-        ignore: bool = False,
-        transform: bool = False,
         strict: bool = False,
     ) -> "Table":
         """
@@ -1086,69 +1083,8 @@ class Database:
         :param hash_id_columns: List of columns to be used when calculating the hash ID for a row
         :param extracts: List or dictionary of columns to be extracted during inserts, see :ref:`python_api_extracts`
         :param if_not_exists: Use ``CREATE TABLE IF NOT EXISTS``
-        :param replace: Drop and replace table if it already exists
-        :param ignore: Silently do nothing if table already exists
-        :param transform: If table already exists transform it to fit the specified schema
         :param strict: Apply STRICT mode to table
         """
-        # Transform table to match the new definition if table already exists:
-        if self[name].exists():
-            if ignore:
-                return self.table(name)
-            elif replace:
-                self[name].drop()
-        if transform and self[name].exists():
-            table = self.table(name)
-            should_transform = False
-            # First add missing columns and figure out columns to drop
-            existing_columns = table.columns_dict
-            missing_columns = dict(
-                (col_name, col_type)
-                for col_name, col_type in columns.items()
-                if col_name not in existing_columns
-            )
-            columns_to_drop = [
-                column for column in existing_columns if column not in columns
-            ]
-            if missing_columns:
-                for col_name, col_type in missing_columns.items():
-                    table.add_column(col_name, col_type)
-            if missing_columns or columns_to_drop or columns != existing_columns:
-                should_transform = True
-            # Do we need to change the column order?
-            if (
-                column_order
-                and list(existing_columns)[: len(column_order)] != column_order
-            ):
-                should_transform = True
-            # Has the primary key changed?
-            current_pks = table.pks
-            desired_pk = None
-            if isinstance(pk, str):
-                desired_pk = [pk]
-            elif pk:
-                desired_pk = list(pk)
-            if desired_pk and current_pks != desired_pk:
-                should_transform = True
-            # Any not-null changes?
-            current_not_null = {c.name for c in table.columns if c.notnull}
-            desired_not_null = set(not_null) if not_null else set()
-            if current_not_null != desired_not_null:
-                should_transform = True
-            # How about defaults?
-            if defaults and defaults != table.default_values:
-                should_transform = True
-            # Only run .transform() if there is something to do
-            if should_transform:
-                table.transform(
-                    types=columns,
-                    drop=columns_to_drop,
-                    column_order=column_order,
-                    not_null=not_null,
-                    defaults=defaults,
-                    pk=pk,
-                )
-            return table
         sql = self.create_table_sql(
             name=name,
             columns=columns,
@@ -1820,6 +1756,60 @@ class Table(Queryable):
             self._defaults["strict"] = strict
 
         columns = {name: value for (name, value) in columns.items()}
+
+        # Pre-existence logic: ignore / replace / transform
+        if self.exists():
+            if ignore:
+                return self
+            elif replace:
+                self.drop()
+            elif transform:
+                table = self
+                should_transform = False
+                existing_columns = table.columns_dict
+                missing_columns = dict(
+                    (col_name, col_type)
+                    for col_name, col_type in columns.items()
+                    if col_name not in existing_columns
+                )
+                columns_to_drop = [
+                    column for column in existing_columns if column not in columns
+                ]
+                if missing_columns:
+                    for col_name, col_type in missing_columns.items():
+                        table.add_column(col_name, col_type)
+                if missing_columns or columns_to_drop or columns != existing_columns:
+                    should_transform = True
+                if (
+                    column_order
+                    and list(existing_columns)[: len(column_order)] != column_order
+                ):
+                    should_transform = True
+                current_pks = table.pks
+                desired_pk = None
+                if isinstance(pk, str):
+                    desired_pk = [pk]
+                elif pk:
+                    desired_pk = list(pk)
+                if desired_pk and current_pks != desired_pk:
+                    should_transform = True
+                current_not_null = {c.name for c in table.columns if c.notnull}
+                desired_not_null = set(not_null) if not_null else set()
+                if current_not_null != desired_not_null:
+                    should_transform = True
+                if defaults and defaults != table.default_values:
+                    should_transform = True
+                if should_transform:
+                    table.transform(
+                        types=columns,
+                        drop=columns_to_drop,
+                        column_order=column_order,
+                        not_null=not_null,
+                        defaults=defaults,
+                        pk=pk,
+                    )
+                return self
+
         with self.db.conn:
             self.db.create_table(
                 self.name,
@@ -1833,9 +1823,6 @@ class Table(Queryable):
                 hash_id_columns=hash_id_columns,  # type: ignore[arg-type]
                 extracts=extracts,  # type: ignore[arg-type]
                 if_not_exists=if_not_exists,
-                replace=replace,
-                ignore=ignore,
-                transform=transform,
                 strict=strict,  # type: ignore[arg-type]
             )
         return self
