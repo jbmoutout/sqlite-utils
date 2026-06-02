@@ -1805,57 +1805,36 @@ class Table(Queryable):
         :param strict: Apply STRICT mode to table
         """
         # Resolve defaults from self._config (issue #655)
-        if pk is DEFAULT:
-            pk = self._config.pk
-        if foreign_keys is DEFAULT:
-            foreign_keys = self._config.foreign_keys
-        if column_order is DEFAULT:
-            column_order = self._column_order
-        if not_null is DEFAULT:
-            not_null = self._config.not_null
-        if defaults is DEFAULT:
-            defaults = self._config.defaults
-        if hash_id is DEFAULT:
-            hash_id = self._config.hash_id
-        if hash_id_columns is DEFAULT:
-            hash_id_columns = self._config.hash_id_columns
-        if extracts is DEFAULT:
-            extracts = self._config.extracts
-        if strict is DEFAULT:
-            strict = self._config.strict
+        pk = self.value_or_default("pk", pk)
+        foreign_keys = self.value_or_default("foreign_keys", foreign_keys)
+        column_order = self._column_order if column_order is DEFAULT else column_order
+        not_null = self.value_or_default("not_null", not_null)
+        defaults = self.value_or_default("defaults", defaults)
+        hash_id = self.value_or_default("hash_id", hash_id)
+        hash_id_columns = self.value_or_default("hash_id_columns", hash_id_columns)
+        extracts = self.value_or_default("extracts", extracts)
+        strict = self.value_or_default("strict", strict)
 
         # Store configuration in self._config for subsequent operations (issue #655)
         # Don't store pk if hash_id is set, since pk is derived from hash_id in that case
         if pk is not None and hash_id is None:
             self._config = _replace(self._config, pk=pk)
         if foreign_keys is not None:
-            self._config = _replace(
-                self._config, foreign_keys=cast(Optional[ForeignKeysType], foreign_keys)
-            )
+            self._config = _replace(self._config, foreign_keys=foreign_keys)  # type: ignore[arg-type]
         if column_order is not None:
             self._column_order = column_order
         if not_null is not None:
-            self._config = _replace(
-                self._config, not_null=cast(Optional[Iterable[str]], not_null)
-            )
+            self._config = _replace(self._config, not_null=not_null)  # type: ignore[arg-type]
         if defaults is not None:
-            self._config = _replace(
-                self._config, defaults=cast(Optional[Dict[str, Any]], defaults)
-            )
+            self._config = _replace(self._config, defaults=defaults)  # type: ignore[arg-type]
         if hash_id is not None:
-            self._config = _replace(self._config, hash_id=cast(Optional[str], hash_id))
+            self._config = _replace(self._config, hash_id=hash_id)  # type: ignore[arg-type]
         if hash_id_columns is not None:
-            self._config = _replace(
-                self._config,
-                hash_id_columns=cast(Optional[Iterable[str]], hash_id_columns),
-            )
+            self._config = _replace(self._config, hash_id_columns=hash_id_columns)  # type: ignore[arg-type]
         if extracts is not None:
-            self._config = _replace(
-                self._config,
-                extracts=cast(Optional[Union[Dict[str, str], List[str]]], extracts),
-            )
+            self._config = _replace(self._config, extracts=extracts)  # type: ignore[arg-type]
         if strict:
-            self._config = _replace(self._config, strict=cast(bool, strict))
+            self._config = _replace(self._config, strict=strict)  # type: ignore[arg-type]
 
         columns = {name: value for (name, value) in columns.items()}
         with self.db.conn:
@@ -2883,6 +2862,9 @@ class Table(Queryable):
         columns = [c[0] for c in cursor.description]
         for row in cursor:
             yield dict(zip(columns, row))
+
+    def value_or_default(self, key: str, value: Any) -> Any:
+        return getattr(self._config, key) if value is DEFAULT else value
 
     def delete(self, pk_values: Union[list, tuple, str, int, float]) -> "Table":
         """
