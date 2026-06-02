@@ -3490,8 +3490,7 @@ class Table(Queryable):
             upsert=upsert,
             analyze=analyze,
         )
-        self._insert_records(records, config)
-        return self
+        return self._insert_records(records, config)
 
     def _insert_records(
         self,
@@ -3500,7 +3499,7 @@ class Table(Queryable):
             Iterable[Sequence[Any]],
         ],
         config: InsertConfig,
-    ) -> None:
+        ) -> "Table":
         pk = config.pk
         foreign_keys = config.foreign_keys
         column_order = config.column_order
@@ -3548,7 +3547,7 @@ class Table(Queryable):
         try:
             first_record = next(records_iter)
         except StopIteration:
-            return  # It was an empty list
+            return self  # It was an empty list
 
         # Check if this is list mode or dict mode
         if isinstance(first_record, (list, tuple)):
@@ -3565,7 +3564,7 @@ class Table(Queryable):
             try:
                 first_record = next(records_iter)
             except StopIteration:
-                return  # Only headers, no data
+                return self  # Only headers, no data
             if not isinstance(first_record, (list, tuple)):
                 raise ValueError(
                     "After column names list, all subsequent records must also be lists"
@@ -3576,7 +3575,7 @@ class Table(Queryable):
             try:
                 first_record = next(records_iter)
             except StopIteration:
-                return
+                return self
             first_record = cast(Dict[str, Any], first_record)
             num_columns = len(first_record.keys())
 
@@ -3697,6 +3696,8 @@ class Table(Queryable):
 
         if analyze:
             self.analyze()
+
+        return self
 
     def upsert(
         self,
