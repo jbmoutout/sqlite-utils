@@ -27,9 +27,9 @@ import pdb
 import sys
 import csv as csv_std
 import tabulate
+from sqlite_utils.convert import compile_code
 from .utils import (
     OperationalError,
-    _compile_code,
     chunks,
     file_progress,
     find_spatialite,
@@ -1098,7 +1098,7 @@ def insert_upsert_implementation(
                 variable = "line"
             elif text:
                 variable = "text"
-            fn = _compile_code(convert, imports, variable=variable)
+            fn = compile_code(convert, imports, variable=variable)
             if lines:
                 docs = (fn(doc["line"]) for doc in docs)
             elif text:
@@ -3068,9 +3068,8 @@ def convert(
         # Read code from standard input
         code = sys.stdin.read()
     where_args = dict(param) if param else []
-    # Compile the code into a function body called fn(value)
     try:
-        fn = _compile_code(code, imports)
+        fn = compile_code(code, imports)
     except SyntaxError as e:
         raise click.ClickException(str(e))
     if dry_run:
