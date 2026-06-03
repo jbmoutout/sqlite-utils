@@ -575,6 +575,10 @@ def _compile_code(
     return cast(Callable[..., object], globals_dict["fn"])
 
 
+def quote_identifier(identifier: str) -> str:
+    return '"{}"'.format(identifier.replace('"', '""'))
+
+
 def chunks(sequence: Iterable[T], size: int) -> Iterable[Iterable[T]]:
     """
     Iterate over chunks of the sequence of the given size.
